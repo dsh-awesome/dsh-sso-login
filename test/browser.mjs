@@ -164,7 +164,9 @@ try {
     await a.locator('.dsh-sso-login-settings, [data-slot="plugins.bundle.config"] [data-slot-item]').count(),
     0,
   );
-  assert.doesNotMatch(await a.locator('body').innerText(), /Token 认证|禁用 Token 登录|登录会话/);
+  // DSH also renders the package README, which describes these settings.
+  assert.equal(await a.getByRole('switch', { name: '禁用 Token 登录' }).count(), 0);
+  assert.equal(await a.getByText(/^(Token 认证|登录会话)$/).count(), 0);
 
   await openSettings();
   await toggle('禁用 Token 登录').click();
