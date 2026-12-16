@@ -1,0 +1,58 @@
+{
+  "name": "@dsh-awesome/dsh-sso-login",
+  "version": "0.1.0",
+  "icon": "./icon.png",
+  "description": "Sign in to DSH Web with OpenID Connect and manage access by email.",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./client": "./dist/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "icon.png",
+    "locale",
+    "docs",
+    "examples",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "check": "npm run build && prettier --check . && npm test",
+    "test": "node --test test/*.test.mjs",
+    "test:dsh": "node test/dsh.mjs",
+    "test:browser": "node test/browser.mjs",
+    "prepack": "npm run build"
+  },
+  "engines": {
+    "node": ">=22.18",
+    "dsh": "0.3.0-rc.2 || 0.3.0-rc.3"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml",
+      "listedByDefault": true
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings-general",
+        "@deepseek-ai/dsh-client-ui-primitives"
+      ]
+    }
+  },
+  "devDependencies": {
+    "@types/node": "24.13.2",
+    "@types/react": "19.2.17",
+    "esbuild": "0.28.1",
+    "openid-client": "6.9.1",
+    "prettier": "3.7.4",
+    "typescript": "5.9.3"
+  }
+}

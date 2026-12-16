@@ -1,0 +1,10 @@
+# Gate the built-in provider without duplicating it in the plugin details.
+- id: authentication-token
+  inject: [dshSsoToken]
+
+- id: remote-connection
+  disabled: !!js "ctx.get('profileContext')?.name === 'web'"
+
+- insert:
+    - id: dsh-sso-login
+      name: "@dsh-awesome/dsh-sso-login"

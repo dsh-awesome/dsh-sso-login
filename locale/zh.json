@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "单点登录",
+    "description": "通过 OpenID Connect 登录 DSH Web，按邮箱管理访问权限。"
+  }
+}

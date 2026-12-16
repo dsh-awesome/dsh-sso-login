@@ -1,0 +1,5 @@
+# Optional deployment guard. Keep this file outside the bundle when using --patch.
+- id: authentication-token
+  disabled: true
+- id: remote-connection
+  disabled: true
