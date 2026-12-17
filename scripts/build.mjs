@@ -2,7 +2,7 @@
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 
-const { name } = JSON.parse(await readFile('package.json', 'utf8'));
+const { name, dsh } = JSON.parse(await readFile('package.json', 'utf8'));
 const css = await readFile('src/client/styles/layout.css', 'utf8');
 
 // Stale files in dist would ship with the next npm pack.
@@ -35,7 +35,8 @@ const client = await build({
   target: 'es2022',
   metafile: true,
   loader: { '.png': 'dataurl' },
-  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives/client'],
+  // Host client modules a plugin reuses come from DSH's module table, as listed in dsh.client.external.
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives/client', ...(dsh.client.external ?? [])],
   banner: {
     js: `window.__ModuleLoader__.load({
       id: ${JSON.stringify(name)},

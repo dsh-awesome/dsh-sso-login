@@ -83,7 +83,7 @@ test/*.test.mjs
 - `.prettierrc`、`.prettierignore`、`.gitignore`、`tsconfig.json`、`scripts/build.mjs` 是统一的工程基线，不在本仓库单独修改。
 - `package.json` 固定 `"private": true`、`"type": "module"`、`"main": "./dist/index.js"`；`exports` 导出 `.`、`./client`、`./cordis.patch.yml`、`./locale/*.json`、`./package.json`；`files` 至少包含 `dist`、`icon.png`、`locale`、`cordis.patch.yml`。基础脚本为 `build`（`tsc --noEmit && node scripts/build.mjs`）、`check`（`npm run build && prettier --check . && npm test`）、`test`（`node --test test/*.test.mjs`）、`prepack`（`npm run build`）。确实需要额外的脚本或文件时，在“本插件”一节说明原因。
 - 构建只读取 `src/client/styles/layout.css` 一个样式文件，服务端可以用文本方式导入 `.css` 和 `.py`，客户端可以导入 `.png`。
-- `package.json` 的 `description` 与 `locale/en.json` 的 `meta.description` 完全相同。`dsh.client.inject` 列出客户端实际用到的宿主包，不多也不少。
+- `package.json` 的 `description` 与 `locale/en.json` 的 `meta.description` 完全相同。`dsh.client.inject` 列出客户端实际用到的宿主包，不多也不少。`dsh.client.external` 列出 primitives 之外要直接 `import` 的宿主客户端模块（写 `<包名>/client`），共用的 `scripts/build.mjs` 会把它们留在 bundle 之外，运行时由 DSH 的模块表提供；同一个包也要写进 `dsh.client.inject`。
 - 依赖全部放在 `devDependencies`，锁定确切版本。当前基线：`typescript 5.9.3`、`esbuild 0.28.1`、`prettier 3.7.4`、`@types/node 24.13.2`、`@types/react 19.2.17`，不在本仓库单独升级。
 - 运行时不依赖 `node_modules`，一切打进 `dist`。构建脚本根据 esbuild 的 metafile 找出所有打进来的包（包括间接依赖），把它们的许可证汇总到 `dist/THIRD-PARTY-NOTICES.txt`，缺少许可证文件时构建失败。需要单独分发 `dist` 文件的地方（例如远程安装）要带上这个文件。
 - 构建产物 `dist/`、打包产物 `artifacts/` 不提交。
@@ -158,7 +158,7 @@ test/*.test.mjs
 - `main` 页面：内容列最宽 960px 居中，左右内边距 `clamp(24px, 4vw, 48px)`（窄于 768px 时 20px），底部 48px。页头顶部 28px，macOS 再加 `var(--dsh-frame-top-clearance, 0px)`，页头带 `data-window-drag`。标题 `<h1>` 用 `--dsw-font-l-20`，说明文字 13/20 次要色。列表行无边框，悬停底色向两侧各伸出 8px（`margin: 0 -8px` 加 `padding-inline: 8px`），让行内容与标题对齐。
 - `settings.section`：宿主不画分区标题，插件自己渲染 `<h2>`（18/28/500）。注册时带 `order`（大于 25）和 `settings.section.icon`（Medium 16）。分组间距 24–28px，行 `padding: 16px 0`，行之间用 0.5px 分隔线；行内操作用 `Button variant="outline" size="sm"`。
 - `sidebar.panellist`：只注册图标和 `label`（取自 `locale.ts`），按钮和选中态由侧边栏绘制。`id` 与打开的 `main` 页面的键相同，`order` 排在宿主的“插件”（0）和“自动化任务”（10）之后；图标组件按传入的 `size` 渲染 Regular 图标。入口已经放在别处（如页脚摘要）时不再注册。
-- 插件页配置：只注册 `settings.section` 时，插件页会重复显示标题。需要在插件页显示配置时，同时注册 `plugins.bundle.config`（`key` 为包名，props `{ view: 'page' | 'summary' }`），并在 `dsh.client.inject` 中加入 `@deepseek-ai/dsh-client-ui-plugin-manager`。入口是侧边栏面板的插件，`page` 视图给一行说明和 outline 小按钮“打开”，调用 `ctx.layout.selectPanel(<面板 id>)`；`summary` 视图返回 `null`。
+- 插件页配置：只注册 `settings.section` 时，插件页会重复显示标题。需要在插件页显示配置时，同时注册 `plugins.bundle.config`（`key` 为包名，props `{ view: 'page' | 'summary' }`），并在 `dsh.client.inject` 中加入 `@deepseek-ai/dsh-client-ui-plugin-manager`。入口是侧边栏面板的插件不注册 `plugins.bundle.config`：插件页不放“在侧边栏中打开”之类的说明或跳转按钮，入口只留在侧边栏。
 - 状态：加载中用骨架或居中的 `StateDot`，容器带 `role="status"` 和 `aria-label`；后台刷新不闪加载态。错误提示块为警告图标、`<p role="alert">` 加 outline 小按钮“重试”。破坏性或不可撤销的操作一律用 `Modal` 确认，取消按钮带 `data-modal-autofocus`，操作进行中不能关闭弹窗。
 
 ### 文案
