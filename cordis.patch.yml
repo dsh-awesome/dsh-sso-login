@@ -1,7 +1,8 @@
-# Gate the built-in provider without duplicating it in the plugin details.
+# Token sign-in starts only while this plugin provides dshSsoToken, so it stays off if the plugin fails to load.
 - id: authentication-token
   inject: [dshSsoToken]
 
+# QR sign-in and device pairing grant owner access outside single sign-on and the allow list.
 - id: remote-connection
   disabled: !!js "ctx.get('profileContext')?.name === 'web'"
 

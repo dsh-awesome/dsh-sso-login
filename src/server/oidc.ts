@@ -1,7 +1,10 @@
 import * as oidc from 'openid-client';
 import type { Settings } from './config';
 
+// Registered with the users' identity providers, so these paths cannot be renamed.
+export const start = '/oauth2/start';
 export const callback = '/oauth2/callback';
+export const logout = '/oauth2/sign_out';
 
 async function discover({ issuer, clientId, secret }: Settings) {
   const basic = oidc.ClientSecretBasic(secret);
@@ -18,15 +21,9 @@ async function discover({ issuer, clientId, secret }: Settings) {
     },
     { timeout: 10, execute: [oidc.enableNonRepudiationChecks] },
   );
+  // openid-client checks the issuer and HTTPS endpoints itself, but accepts providers without S256 PKCE.
   const meta = config.serverMetadata();
-  const endpoints = [meta.authorization_endpoint, meta.token_endpoint, meta.jwks_uri];
-  if (
-    meta.issuer !== issuer ||
-    endpoints.some((ep) => !ep || new URL(ep).protocol !== 'https:') ||
-    (meta.code_challenge_methods_supported && !meta.supportsPKCE())
-  ) {
-    throw new Error('Invalid OIDC discovery metadata');
-  }
+  if (meta.code_challenge_methods_supported && !meta.supportsPKCE()) throw new Error('Provider lacks S256 PKCE');
   return config;
 }
 
@@ -36,7 +33,7 @@ export interface Flow {
   pkceCodeVerifier: string;
 }
 
-export function createProvider(settings: Settings) {
+export function createProvider(settings: Settings, redirectUri: string) {
   let provider: Promise<oidc.Configuration> | undefined;
   function getProvider() {
     return (provider ??= discover(settings).catch((error) => {
@@ -51,7 +48,7 @@ export function createProvider(settings: Settings) {
     const expectedNonce = oidc.randomNonce();
     const pkceCodeVerifier = oidc.randomPKCECodeVerifier();
     const location = oidc.buildAuthorizationUrl(config, {
-      redirect_uri: settings.url.origin + callback,
+      redirect_uri: redirectUri,
       response_type: 'code',
       scope: 'openid profile email',
       state: expectedState,
@@ -70,8 +67,9 @@ export function createProvider(settings: Settings) {
       pkceCodeVerifier: flow.pkceCodeVerifier,
       idTokenExpected: true,
     });
-    const claims = tokens.claims();
-    if (!claims?.sub || (claims.email_verified !== undefined && claims.email_verified !== true)) return false;
+    // idTokenExpected makes the grant fail without a validated ID token.
+    const claims = tokens.claims()!;
+    if (claims.email_verified !== undefined && claims.email_verified !== true) return false;
     let identity: oidc.IDToken | oidc.UserInfoResponse = claims;
     if ((!claims.email || claims.email_verified === undefined) && config.serverMetadata().userinfo_endpoint) {
       const info = await oidc.fetchUserInfo(config, tokens.access_token, claims.sub);
@@ -80,7 +78,6 @@ export function createProvider(settings: Settings) {
     }
     return identity.email_verified === true &&
       typeof identity.email === 'string' &&
-      /^[\x21-\x7e]+$/.test(identity.email) &&
       settings.emails.has(identity.email.toLowerCase())
       ? { email: identity.email.toLowerCase() }
       : false;

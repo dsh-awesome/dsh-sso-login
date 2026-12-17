@@ -1,40 +1,49 @@
 import * as React from 'react';
 import {
   Button,
+  IconCheckOutlineRegular,
+  IconCopyOutlineRegular,
   IconTrashOutlineRegular,
   IconUserOutlineRegular,
   Switch,
   Tag,
   Tooltip,
+  useClipboardCopy,
 } from '@deepseek-ai/dsh-client-ui-primitives/client';
 
 import { emailLimit, type LoginConfig, type SaveRequest } from '../../shared';
-import type { Text } from '../locale';
+import { text } from '../locale';
+import type { Editor } from './SettingsDialog';
 
-export type Editor = 'provider' | 'add' | { remove: string };
-
-export interface AdminProps {
+interface Props {
   config: LoginConfig & { callback: string };
-  text: Text;
+  canDisableToken: boolean;
   saving: boolean;
   save: (changes: Partial<SaveRequest>) => void;
-}
-
-interface Props extends AdminProps {
-  canDisableToken: boolean;
   onOpen: (editor: Editor) => void;
 }
 
-export function Administration({ config, canDisableToken, text, saving, save, onOpen }: Props) {
-  const { callback, issuer, clientId, admin, emails, enabled, disableToken } = config;
+function iconButton(label: string, icon: React.ReactNode, props: React.ComponentPropsWithRef<'button'>) {
+  return (
+    <Tooltip label={label} side="top" delayMs={300} portal>
+      <Button variant="ghost" size="sm" className="dsh-sso-login-icon" aria-label={label} {...props}>
+        {icon}
+      </Button>
+    </Tooltip>
+  );
+}
 
-  function method(key: 'enabled' | 'disableToken', hint: string, locked: boolean) {
-    const label = key === 'enabled' ? text.enable : text.disableToken;
+export function Administration({ config, canDisableToken, saving, save, onOpen }: Props) {
+  const { callback, issuer, clientId, admin, emails, enabled, disableToken } = config;
+  const { copied, onCopy } = useClipboardCopy(callback);
+
+  function method(key: 'enabled' | 'disableToken', locked: boolean, hint?: string) {
+    const label = key === 'enabled' ? text.methods.enable : text.methods.disableToken;
     return (
       <div className="row method">
         <div>
           {label}
-          <p>{hint}</p>
+          {hint && <p>{hint}</p>}
         </div>
         <Switch
           label={label}
@@ -50,37 +59,56 @@ export function Administration({ config, canDisableToken, text, saving, save, on
     <>
       <section>
         <header className="row">
-          <h3>{text.providerTitle}</h3>
+          <h3>{text.provider.title}</h3>
           <Button
             size="sm"
             variant={admin ? 'outline' : 'primary'}
             disabled={saving}
             onClick={() => onOpen('provider')}
           >
-            {admin ? text.edit : text.configure}
+            {admin ? text.provider.edit : text.provider.configure}
           </Button>
         </header>
         <dl className="card">
-          <dt>{text.callback}</dt>
-          <dd>{callback || text.errors.https}</dd>
+          <dt>{text.provider.callback}</dt>
+          {callback ? (
+            <dd className="copy">
+              <span>{callback}</span>
+              {iconButton(
+                copied ? text.common.copied : text.provider.copy,
+                copied ? <IconCheckOutlineRegular size={13} /> : <IconCopyOutlineRegular size={13} />,
+                { onClick: onCopy },
+              )}
+            </dd>
+          ) : (
+            <dd className="missing">{text.errors.https}</dd>
+          )}
           {admin && (
             <>
-              <dt>Issuer URL</dt>
+              <dt>{text.provider.issuer}</dt>
               <dd>{issuer}</dd>
-              <dt>Client ID</dt>
+              <dt>{text.provider.clientId}</dt>
               <dd>{clientId}</dd>
             </>
           )}
         </dl>
       </section>
       <section>
-        <h3>{text.methods}</h3>
+        <h3>{text.methods.title}</h3>
         <div className="card">
-          {method('enabled', admin ? text.auto : text.setup, !admin || !callback || disableToken)}
+          {method(
+            'enabled',
+            !admin || !callback || disableToken,
+            !admin ? text.methods.setup : callback ? undefined : text.errors.https,
+          )}
           {method(
             'disableToken',
-            disableToken ? text.ssoOnly : canDisableToken ? text.tokenHint : text.errors.loginRequired,
             !enabled || !canDisableToken,
+            !enabled || disableToken
+              ? undefined
+              : canDisableToken
+                ? text.methods.disconnect
+                : text.errors.loginRequired,
           )}
         </div>
       </section>
@@ -88,7 +116,7 @@ export function Administration({ config, canDisableToken, text, saving, save, on
         <section>
           <header className="row">
             <h3>
-              {text.emailsTitle}
+              {text.users.title}
               <small>
                 {emails.length}/{emailLimit}
               </small>
@@ -96,32 +124,28 @@ export function Administration({ config, canDisableToken, text, saving, save, on
             <Button
               size="sm"
               variant="outline"
-              aria-label={text.addUser}
+              aria-label={text.users.addTitle}
               disabled={saving || emails.length >= emailLimit}
               onClick={() => onOpen('add')}
             >
-              {text.add}
+              {text.users.add}
             </Button>
           </header>
-          <ul className="card" aria-label={text.emailsTitle}>
+          <ul className="card" aria-label={text.users.title}>
             {emails.map((email) => (
               <li key={email}>
-                <IconUserOutlineRegular size={16} />
+                <IconUserOutlineRegular size={14} />
                 <span>{email}</span>
                 {email === admin ? (
-                  <Tag tone="neutral">{text.admin}</Tag>
+                  <Tag tone="neutral">{text.users.admin}</Tag>
                 ) : (
-                  <Tooltip label={text.removeUser} side="left" portal>
-                    <Button
-                      size="sm"
-                      aria-label={text.remove(email)}
-                      aria-haspopup="dialog"
-                      disabled={saving}
-                      onClick={() => onOpen({ remove: email })}
-                    >
-                      <IconTrashOutlineRegular size={16} />
-                    </Button>
-                  </Tooltip>
+                  iconButton(text.users.remove, <IconTrashOutlineRegular size={13} />, {
+                    'aria-label': text.users.removeLabel(email),
+                    'aria-haspopup': 'dialog',
+                    className: 'dsh-sso-login-icon remove',
+                    disabled: saving,
+                    onClick: () => onOpen({ remove: email }),
+                  })
                 )}
               </li>
             ))}

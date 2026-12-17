@@ -1,16 +1,22 @@
 import * as React from 'react';
 import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client';
 
-import type { SaveRequest } from '../../shared';
-import type { AdminProps, Editor } from './Administration';
+import type { LoginConfig, SaveRequest } from '../../shared';
+import { text } from '../locale';
+import { Notice } from './Notice';
 
-interface Props extends AdminProps {
+export type Editor = 'provider' | 'add' | { remove: string };
+
+interface Props {
+  config: LoginConfig;
   editor: Editor;
+  saving: boolean;
   notice: React.ReactNode;
+  save: (changes: Partial<SaveRequest>) => void;
   onCancel: () => void;
 }
 
-export function SettingsDialog({ config, editor, text, saving, notice, save, onCancel }: Props) {
+export function SettingsDialog({ config, editor, saving, notice, save, onCancel }: Props) {
   const formId = React.useId();
   const [draft, setDraft] = React.useState({
     issuer: config.issuer,
@@ -51,59 +57,59 @@ export function SettingsDialog({ config, editor, text, saving, notice, save, onC
   let changes: Partial<SaveRequest> | undefined;
 
   if (editor === 'provider') {
-    title = first ? text.configureProvider : text.editProvider;
-    action = text.save;
+    title = first ? text.provider.setupTitle : text.provider.editTitle;
+    action = text.common.save;
     if (issuer && clientId && admin && draft.secret.trim()) {
       changes = { issuer, clientId, admin, secret: draft.secret, emails: first ? [admin] : config.emails };
     }
     fields = (
       <>
-        {field('issuer', 'Issuer URL', 'https://sso.example.com', 'url')}
-        {field('clientId', 'Client ID', 'dsh-web')}
+        {field('issuer', text.provider.issuer, 'https://sso.example.com', 'url')}
+        {field('clientId', text.provider.clientId, 'dsh-web')}
         {field(
           'secret',
-          'Client Secret',
-          first ? text.enterSecret : changed ? text.reenterSecret : text.secretHint,
+          text.provider.secret,
+          first ? text.provider.enterSecret : changed ? text.provider.reenterSecret : text.provider.newSecret,
           'password',
         )}
-        {first && field('admin', text.adminEmail, 'admin@example.com', 'email')}
+        {first && field('admin', text.provider.adminEmail, 'admin@example.com', 'email')}
       </>
     );
   } else if (editor === 'add') {
     const email = draft.email.trim().toLowerCase();
     const duplicate = config.emails.includes(email);
-    title = text.addUser;
-    action = text.add;
+    title = text.users.addTitle;
+    action = text.users.add;
     if (email && !duplicate) changes = { emails: [...config.emails, email] };
     fields = (
       <>
-        {field('email', text.email, 'name@example.com', 'email')}
-        {duplicate && <p role="alert">{text.duplicate}</p>}
+        {field('email', text.users.email, 'name@example.com', 'email')}
+        {duplicate && <Notice message={text.users.duplicate} />}
       </>
     );
   } else {
-    title = text.removeUser;
-    action = text.confirm;
+    title = text.users.removeTitle;
+    action = text.users.remove;
     changes = { emails: config.emails.filter((item) => item !== editor.remove) };
-    fields = text.revoke(editor.remove);
+    fields = text.users.revoke(editor.remove);
   }
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (changes && !saving) save(changes);
+    if (changes) save(changes);
   }
 
   return (
     <Modal
       open
       title={title}
-      closeLabel={text.close}
+      closeLabel={text.common.close}
       onClose={() => {
         if (!saving) onCancel();
       }}
       backdropBlur={false}
-      className="dsh-sso-dialog"
-      contentClassName="dsh-sso-content"
+      className="dsh-sso-login-dialog"
+      contentClassName="dsh-sso-login-content"
       footer={
         <>
           <Button
@@ -112,13 +118,13 @@ export function SettingsDialog({ config, editor, text, saving, notice, save, onC
             disabled={saving}
             onClick={onCancel}
           >
-            {text.cancel}
+            {text.common.cancel}
           </Button>
           <Button
             form={formId}
             type="submit"
             variant="primary"
-            className={removing ? 'dsh-sso-danger' : undefined}
+            className={removing ? 'dsh-sso-login-danger' : undefined}
             disabled={saving || !changes}
           >
             {action}
@@ -126,7 +132,7 @@ export function SettingsDialog({ config, editor, text, saving, notice, save, onC
         </>
       }
     >
-      <form id={formId} className="dsh-sso-form" onSubmit={submit}>
+      <form id={formId} className="dsh-sso-login-form" onSubmit={submit}>
         {fields}
         {notice}
       </form>

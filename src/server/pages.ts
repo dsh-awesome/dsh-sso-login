@@ -3,13 +3,12 @@ import type { ServerResponse } from 'node:http';
 
 import { loginLocales } from './login-locales';
 import css from './login.css';
-
-export const logout = '/oauth2/sign_out';
+import { logout } from './oidc';
 
 const hash = createHash('sha256').update(css).digest('base64');
 const policy = `default-src 'none'; style-src 'sha256-${hash}'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
+// The button on each page. The token page has none: the sign-in link is printed in the terminal.
 const actions = {
-  token: 'home',
   confirm: 'confirmAction',
   signedOut: 'signIn',
   signedIn: 'enter',
@@ -23,22 +22,23 @@ const actions = {
   oldLink: 'home',
 } as const;
 
-export function language(accept = '', preference?: string | null) {
+export type Language = keyof typeof loginLocales;
+
+export function language(accept = '', preference?: string | null): Language {
   if (preference === 'zh' || preference === 'en') return preference;
   return /^zh(?:[-,;]|$)/i.test(accept.trim()) ? 'zh' : 'en';
 }
 
 // Only trusted translations and fixed paths are rendered. The anonymous page has no client boot data.
-export function page(res: ServerResponse, lang: keyof typeof loginLocales, status: number, view: keyof typeof actions) {
+export function page(res: ServerResponse, lang: Language, status: number, view: 'token' | keyof typeof actions) {
   const t = loginLocales[lang];
   const [title, description] = t[view];
-  const label = t[actions[view]];
   const controls =
     view === 'token'
       ? ''
       : view === 'confirm'
-        ? `<form method="post" action="${logout}?lang=${lang}"><button type="submit">${label}</button></form><a href="/">${t.cancel}</a>`
-        : `<a class="primary" href="/">${label}</a>`;
+        ? `<form method="post" action="${logout}?lang=${lang}"><button type="submit">${t[actions.confirm]}</button></form><a href="/">${t.cancel}</a>`
+        : `<a class="primary" href="/">${t[actions[view]]}</a>`;
   // Break the cross-site redirect chain before requesting the app with the Strict cookie.
   const refresh = view === 'signedIn' ? '<meta http-equiv="refresh" content="0;url=/">' : '';
   // no-referrer would suppress the Origin required by our same-origin POST check.

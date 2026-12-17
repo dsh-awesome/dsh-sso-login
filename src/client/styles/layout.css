@@ -1,5 +1,5 @@
 .dsh-sso-login-settings,
-.dsh-sso-form {
+.dsh-sso-login-form {
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -28,6 +28,45 @@
     flex: 1 1 156px;
     min-width: 0;
   }
+
+  & .dsh-sso-login-error,
+  & .dsh-sso-login-alert {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  & :is(.dsh-sso-login-error, .dsh-sso-login-alert) > svg {
+    flex: none;
+    color: var(--dsw-alias-state-error-primary);
+  }
+  & :is(.dsh-sso-login-error, .dsh-sso-login-alert) > p {
+    flex: 1;
+    min-width: 0;
+  }
+  & .dsh-sso-login-alert {
+    gap: 10px;
+    box-sizing: border-box;
+    padding: 12px 14px;
+    border: 0.5px solid var(--dsw-alias-border-l2);
+    border-radius: var(--dsw-radius-lg);
+  }
+  & .dsh-sso-login-alert > p[role='alert'] {
+    color: var(--dsw-alias-label-secondary);
+    font: var(--dsw-font-xs-13);
+  }
+
+  & .dsh-sso-login-icon {
+    flex: none;
+    width: 28px;
+    padding: 0;
+    color: var(--dsw-alias-label-tertiary);
+  }
+}
+
+.dsh-sso-login-loading {
+  display: flex;
+  justify-content: center;
+  padding-block: 24px;
 }
 
 .dsh-sso-login-settings {
@@ -59,8 +98,7 @@
     flex-wrap: nowrap;
     gap: 24px;
     padding-block: 16px;
-    font-size: 14px;
-    line-height: 20px;
+    font: var(--dsw-font-s-14);
   }
   & .method p {
     margin-top: 4px;
@@ -78,7 +116,32 @@
     align-items: baseline;
   }
   & dd {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
     user-select: all;
+  }
+  & dd.copy {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    user-select: auto;
+  }
+  & dd.copy > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    user-select: all;
+  }
+  /* Keeps the copy button from stretching the 20px value line. */
+  & dd.copy > button {
+    margin-block: -4px;
+  }
+  & dd.missing {
+    color: var(--dsw-alias-state-warn-label);
+    white-space: normal;
+    user-select: auto;
   }
   & ul {
     padding-block: 4px;
@@ -96,20 +159,20 @@
   & li > svg {
     color: var(--dsw-alias-label-secondary);
   }
-  & li button {
-    width: 28px;
-    padding: 0;
-    color: var(--dsw-alias-label-tertiary);
+  & li > span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
   @media (hover: hover) {
-    & li button:hover:not(:disabled) {
+    & .remove:hover:not(:disabled) {
       background: var(--dsw-alias-interactive-bg-hover-danger);
       color: var(--dsw-alias-state-error-primary);
     }
   }
 }
 
-.dsh-sso-form {
+.dsh-sso-login-form {
   gap: 16px;
 
   & label {
@@ -120,15 +183,19 @@
   }
 }
 
-.dsh-sso-dialog {
+.dsh-sso-login-dialog {
   max-height: 100%;
 }
 
-.dsh-sso-content {
+.dsh-sso-login-content {
   overflow-y: auto;
 }
 
-.dsh-sso-danger {
+.dsh-sso-login-danger {
   --dsw-alias-button-primary-fill: var(--dsw-alias-state-error-primary);
-  --dsw-alias-button-primary-hover: var(--dsw-alias-state-error-primary);
+  --dsw-alias-button-primary-hover: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 88%,
+    var(--dsw-alias-label-primary)
+  );
 }

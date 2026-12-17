@@ -9,21 +9,21 @@ const en = {
   expired: ['Sign-in link expired', 'Start again in this browser and complete sign-in within five minutes.'],
   cancelled: ['Sign-in cancelled', 'You can start again when you’re ready.'],
   denied: ['Access denied', 'Use a verified email address approved by the DSH administrator.'],
-  invalid: ['Couldn’t verify sign-in', 'Try again. If the problem continues, contact the DSH administrator.'],
-  unavailable: ['Sign-in unavailable', 'We couldn’t reach the sign-in service. Try again in a few minutes.'],
+  invalid: ['Could not verify sign-in', 'Try again. If the problem continues, contact the DSH administrator.'],
+  unavailable: ['Sign-in unavailable', 'Could not reach the identity provider. Try again in a few minutes.'],
   busy: ['Too many sign-in attempts', 'Finish signing in on another tab or try again in five minutes.'],
-  session: ['Couldn’t start a session', 'Try again later or contact the DSH administrator.'],
+  session: ['Could not start a session', 'Try again later or contact the DSH administrator.'],
   oldLink: ['This link is unavailable', 'Open the DSH home page to sign in with single sign-on.'],
   confirmAction: 'Sign out',
   cancel: 'Cancel',
   enter: 'Open DSH',
-  signIn: 'Sign in',
-  home: 'Go to DSH',
-  retry: 'Try again',
+  signIn: 'Sign in again',
+  home: 'Back to DSH',
+  retry: 'Retry',
 };
 
 const zh: typeof en = {
-  token: ['使用 Token 登录', '请打开 DSH 启动时显示的登录链接。'],
+  token: ['使用令牌登录', '请打开 DSH 启动时显示的登录链接。'],
   confirm: ['退出 DSH？', '当前浏览器中的 DSH 标签页将断开连接，身份服务仍保持登录。'],
   signedOut: ['已退出 DSH', '再次打开 DSH 时，身份服务可能会自动登录。'],
   signedIn: ['登录成功', '正在打开 DSH 工作区…'],
@@ -39,7 +39,7 @@ const zh: typeof en = {
   cancel: '取消',
   enter: '进入 DSH',
   signIn: '重新登录',
-  home: '返回 DSH 首页',
+  home: '返回 DSH',
   retry: '重试',
 };
 

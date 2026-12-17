@@ -1,193 +1,311 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, stat, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { apply } from '../dist/index.js';
-import { callbackPath, host, issuer, mockProvider, origin, settings } from './provider.mjs';
+import { callbackPath, host, issuer, mockProvider, origin, sample, settings } from './provider.mjs';
 
-const fakeIdp = mockProvider();
+const idp = mockProvider();
 const crossSite = { 'sec-fetch-mode': 'navigate', 'sec-fetch-site': 'cross-site' };
+const settingsPath = '/api/dsh-sso-login/settings';
 
-async function fixture(t, { legacy = true, admin } = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'sso-settings-'));
-  for (const [key, value] of Object.entries({ DSH_SSO_DIR: dir, DSH_SSO_ADMIN: admin })) {
-    const old = process.env[key];
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-    t.after(() => {
-      if (old === undefined) delete process.env[key];
-      else process.env[key] = old;
-    });
-  }
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  if (legacy) await settings(dir);
-  const listeners = {};
-  let provider;
+// A fake DSH host. `settings: false` starts from an empty profile.
+async function fakeHost(t, { idp: fetch = idp, settings: initial = {} } = {}) {
+  t.mock.method(globalThis, 'fetch', fetch);
+  const dir = await mkdtemp(join(tmpdir(), 'sso-test-'));
+  const previous = process.env.DSH_SSO_DIR;
+  process.env.DSH_SSO_DIR = dir;
+  t.after(async () => {
+    await dispose?.();
+    if (previous === undefined) delete process.env.DSH_SSO_DIR;
+    else process.env.DSH_SSO_DIR = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+  if (initial) await settings(dir, initial);
+
+  const hooks = {};
+  const warnings = [];
+  const provided = [];
+  let authenticator;
   let dispose;
   const ctx = {
+    logger: { warn: (message) => warnings.push(message) },
     profileContext: { name: 'web', dir },
     webServer: { host: '127.0.0.1', protocol: 'http:' },
     webStartup: { publicUrl: origin + '/', trustedHosts: [host] },
     get: () => undefined,
+    provide(name) {
+      assert.equal(name, 'dshSsoToken');
+      const entry = { active: true };
+      provided.push(entry);
+      return async () => (entry.active = false);
+    },
     effect: (setup) => (dispose = setup()),
-    on: (event, fn) => (listeners[event] = fn),
+    on: (event, fn) => (hooks[event] = fn),
     connection: {
-      fetch: { register: (route) => (listeners[route.path] = route.fetch) },
-      authentication: { register: (value) => (provider = value) },
-      createPeer: ({ principal }) => {
-        assert.equal(principal.kind, 'owner');
+      fetch: { register: (route) => (hooks[route.path] = route.fetch) },
+      createPeer() {
         const controller = new AbortController();
         return { signal: controller.signal, dispose: async () => controller.abort() };
       },
+      authentication: {
+        register: (value) => (authenticator = value),
+        // DSH's own token sign-in: a `native=token` cookie while the plugin provides dshSsoToken.
+        authenticate(req) {
+          const cookie = req.headers instanceof Headers ? req.headers.get('cookie') : req.headers.cookie;
+          return tokenOn() && cookie?.includes('native=token') ? { peer: {} } : {};
+        },
+      },
     },
   };
-  t.after(() => dispose?.());
-  function requestSettings(cookie, update, extra = {}) {
-    const path = '/api/dsh-sso-login/settings';
-    return listeners[path](
-      new Request(origin + path, {
-        method: update ? 'POST' : 'GET',
-        headers: { host, cookie, origin, 'Content-Type': 'application/json', 'X-DSH-SSO-Login': '1', ...extra },
-        body: update && JSON.stringify(update),
-      }),
-    );
-  }
+  const tokenOn = () => provided.some((entry) => entry.active);
 
-  return {
-    dir,
-    ctx,
-    listeners,
-    settings: requestSettings,
-    dispose: () => dispose(),
-    authenticate: (headers) => provider?.authenticate({ headers }),
-  };
-}
-
-async function app(t, idp = fakeIdp, admin) {
-  t.mock.method(globalThis, 'fetch', idp);
-  const app = await fixture(t, { admin });
-  await apply(app.ctx);
   async function send(url, cookie = '', extra = {}, method = 'GET') {
     const headers = { host, cookie, ...extra };
     const res = new EventEmitter();
     res.headers = {};
-    res.setHeader = (key, val) => (res.headers[key.toLowerCase()] = val);
-    res.writeHead = (status, values) => {
+    res.setHeader = (key, value) => (res.headers[key.toLowerCase()] = value);
+    res.writeHead = (status, values = {}) => {
       res.status = status;
-      for (const [key, val] of Object.entries(values ?? {})) res.setHeader(key, val);
+      for (const [key, value] of Object.entries(values)) res.setHeader(key, value);
     };
     res.end = (body = '') => {
       res.body = body;
       res.emit('close');
     };
-    await app.listeners['webserver/request']({ url, headers, method }, res, async () => {
-      res.peer = app.authenticate(headers);
+    await hooks['webserver/request']({ url, headers, method }, res, async () => {
+      res.passed = true;
+      res.peer = authenticator.authenticate({ headers });
       res.writeHead(200);
-      res.end('protected');
+      res.end();
     });
     return res;
   }
-  async function start(scenario = 'success') {
-    const res = await send('/oauth2/start', '', crossSite);
+
+  async function start(scenario = 'success', cookie = '') {
+    const res = await send('/oauth2/start', cookie, crossSite);
     assert.equal(res.status, 302);
-    assert.equal(new URL(res.headers.location).origin, issuer);
-    assert.match(res.headers['set-cookie'], /Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=300/);
-    const flow = res.headers['set-cookie'].split(';')[0];
-    const path = callbackPath(res.headers.location, scenario);
-    return { flow, path };
+    assert.match(
+      res.headers['set-cookie'],
+      /^__Host-dsh_sso_flow_\S+; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=300$/,
+    );
+    return { flow: res.headers['set-cookie'].split(';')[0], path: callbackPath(res.headers.location, scenario) };
   }
+
   async function login(scenario) {
-    const { path, flow } = await start(scenario);
+    const { flow, path } = await start(scenario);
     const res = await send(path, flow, crossSite);
     assert.equal(res.status, 200);
     const [clear, session] = res.headers['set-cookie'];
     assert.match(clear, /Max-Age=0/);
     assert.match(session, /^__Host-dsh_sso_login=\S+; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=28800$/);
-    assert.doesNotMatch(res.body, /sample-secret|code=|token=|state=/);
     return session.split(';')[0];
   }
-  return { ...app, send, start, login };
+
+  function api(cookie, body, extra = {}) {
+    return hooks[settingsPath](
+      new Request(origin + settingsPath, {
+        method: body ? 'POST' : 'GET',
+        headers: { host, cookie, origin, 'content-type': 'application/json', 'x-dsh-sso-login': '1', ...extra },
+        body: body && (typeof body === 'string' ? body : JSON.stringify(body)),
+      }),
+    );
+  }
+
+  return {
+    ctx,
+    dir,
+    hooks,
+    warnings,
+    tokenOn,
+    apply: () => apply(ctx),
+    dispose: () => dispose(),
+    peer: (cookie, headerHost = host) => authenticator?.authenticate({ headers: { host: headerHost, cookie } }),
+    send,
+    start,
+    login,
+    api,
+  };
 }
 
-test('only a clean entry URL is advertised, and the gate ignores forwarded identities', async (t) => {
-  const { listeners, send } = await app(t);
+async function running(t, options) {
+  const app = await fakeHost(t, options);
+  await app.apply();
+  return app;
+}
+
+async function upgrade(app, cookie, peer, origin_ = origin) {
+  const socket = new EventEmitter();
+  socket.destroyed = 0;
+  socket.destroy = () => {
+    socket.destroyed++;
+    socket.emit('close');
+  };
+  let passed = false;
+  await app.hooks['webserver/upgrade']({ headers: { host, cookie, origin: origin_ } }, socket, null, peer, async () => {
+    passed = true;
+  });
+  return { socket, passed };
+}
+
+test('unsafe startup options and invalid settings stop the plugin before it registers anything', async (t) => {
+  const app = await fakeHost(t);
+  app.ctx.webServer.host = '0.0.0.0';
+  await assert.rejects(app.apply(), /loopback/);
+  app.ctx.webServer.host = '::1';
+  for (const url of ['http://dsh.example.org/', origin + '/prefix/', 'https://other.example.org/', origin + '/?x=1']) {
+    app.ctx.webStartup.publicUrl = url;
+    await assert.rejects(app.apply());
+  }
+  app.ctx.webStartup.publicUrl = origin;
+  const invalid = [
+    [{ emails: [] }, /emails/],
+    [{ emails: ['*@example.org'] }, /emails/],
+    [{ emails: ['a@b@example.org', 'user@example.org'] }, /emails/],
+    [{ emails: ['bad@ex..org', 'user@example.org'] }, /emails/],
+    [{ emails: ['bad@host', 'user@example.org'] }, /emails/],
+    [{ emails: 'user@example.org' }, /emails/],
+    [{ issuer: 'http://id.example.org' }, /HTTPS issuer/],
+    [{ issuer: issuer + '/#x' }, /HTTPS issuer/],
+    [{ clientId: 'bad client' }, /clientId/],
+    [{ secret: '' }, /invalid secret/],
+    [{ secret: ' ' }, /invalid secret/],
+    [{ secret: 'line\nbreak' }, /invalid secret/],
+    [{ admin: undefined }, /admin must be one of the emails/],
+    [{ admin: 'guest@example.net' }, /admin must be one of the emails/],
+    [{ enabled: false, disableToken: true }, /at least one login method/],
+  ];
+  for (const [changes, error] of invalid) {
+    await settings(app.dir, changes);
+    await assert.rejects(app.apply(), error);
+  }
+  await writeFile(join(app.dir, 'settings.json'), '{"secret":"leaked-secret",');
+  await assert.rejects(app.apply(), (error) => /not valid JSON/.test(error.message) && !/leaked/.test(error.message));
+  app.ctx.webStartup.publicUrl = undefined;
+  await settings(app.dir);
+  await assert.rejects(app.apply(), /HTTPS --public-url/);
+  assert.deepEqual(app.hooks, {});
+});
+
+test('a profile other than web only keeps token sign-in available', async (t) => {
+  const app = await fakeHost(t, { settings: false });
+  app.ctx.profileContext.name = 'desktop';
+  await app.apply();
+  assert.deepEqual(app.hooks, {});
+  assert.ok(app.tokenOn());
+});
+
+test('anonymous visitors are sent to sign-in and only the clean public URL is advertised', async (t) => {
+  const app = await running(t);
   const entries = [];
-  listeners['webserver/entry-url']('http://127.0.0.1:3080/', entries);
+  app.hooks['webserver/entry-url']('http://127.0.0.1:3080/', entries);
   assert.deepEqual(entries, [{ label: 'dsh sso', url: origin + '/', open: true }]);
-  assert.equal((await send('/')).headers.location, '/oauth2/start');
-  assert.equal((await send('/index.html?rd=https://elsewhere.example')).headers.location, '/oauth2/start');
-  assert.equal((await send('/?token=abc')).status, 403);
-  assert.equal((await send('/connect')).status, 403);
+  const home = await app.send('/');
+  assert.equal(home.headers.location, '/oauth2/start');
+  for (const [key, value] of Object.entries({
+    'cache-control': 'private, no-store',
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+  }))
+    assert.equal(home.headers[key], value);
+  assert.equal((await app.send('/index.html')).headers.location, '/oauth2/start');
+  assert.equal((await app.send('/?token=abc')).status, 403);
+  assert.equal((await app.send('/connect')).status, 403);
+  assert.equal((await app.send('/assets/index.js')).status, 401);
   assert.equal(
-    (await send('/api/test', 'dsh-auth-fake=abc', { 'x-auth-request-email': 'user@example.org' })).status,
-    401,
-  );
-  assert.equal((await send('/assets/index.js')).status, 401);
-  assert.equal((await send('/oauth2/start', '', { host: 'other.example.org', 'x-forwarded-host': host })).status, 403);
-  assert.equal(
-    (await send('/oauth2/start', '', { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors' })).status,
+    (await app.send('/oauth2/start', '', { host: 'other.example.org', 'x-forwarded-host': host })).status,
     403,
   );
-  assert.equal((await send('//other.example.org/oauth2/start')).status, 403);
+  assert.equal((await app.send('/oauth2/start', '', { origin: 'https://other.example.org' })).status, 403);
+  assert.equal((await app.send('/oauth2/start', '', { 'sec-fetch-mode': 'cors' })).status, 403);
+  assert.equal(
+    (await app.send('/api/x', '', { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' })).status,
+    403,
+  );
+  assert.equal((await app.send('//other.example.org/oauth2/start')).status, 403);
+  assert.equal((await app.send('/\\other.example.org')).status, 403);
 });
 
-async function connect(t, listeners, cookie, peer) {
-  const socket = new EventEmitter();
-  socket.destroy = t.mock.fn(() => socket.emit('close'));
-  const next = t.mock.fn();
-  await listeners['webserver/upgrade']({ headers: { host, cookie, origin } }, socket, null, peer, next);
-  assert.equal(next.mock.callCount(), 1);
-  return socket;
-}
-
-test('verified email grants one isolated owner peer per login, revoked on logout or unload', async (t) => {
-  const { login, send, authenticate, dispose, listeners } = await app(t);
-  const a = await login();
-  const b = await login();
-  const peer = authenticate(new Headers({ host, cookie: a }));
+test('each verified login gets its own owner peer, which sign-out and unloading revoke', async (t) => {
+  const app = await running(t);
+  const a = await app.login();
+  const b = await app.login();
+  const peer = app.peer(a);
   assert.ok(peer);
-  assert.equal((await send('/', a)).peer, peer);
-  assert.notEqual((await send('/api/check', b)).peer, peer);
-  assert.equal(authenticate({ host, cookie: a + '; ' + a }), undefined);
-  assert.equal(authenticate({ host: 'other.example.org', cookie: a }), undefined);
-  assert.equal((await send('/api/check', a, { origin: 'https://elsewhere.example' })).status, 403);
+  assert.notEqual(app.peer(b), peer);
+  assert.equal((await app.send('/', a)).peer, peer);
+  assert.notEqual((await app.send('/api/x', b)).peer, peer);
+  assert.equal((await app.send('/api/x', a, { origin: 'https://elsewhere.example' })).status, 403);
+  assert.equal((await app.send('/oauth2/start', a, crossSite)).headers.location, '/');
+  assert.equal(app.peer(a + '; ' + a), undefined);
+  assert.equal(app.peer(a, 'other.example.org'), undefined);
 
-  const socket = await connect(t, listeners, a, peer);
-  const out = await send('/oauth2/sign_out', a, { origin }, 'POST');
+  const { socket, passed } = await upgrade(app, a, peer);
+  assert.ok(passed);
+  assert.equal((await upgrade(app, a, peer, 'https://elsewhere.example')).socket.destroyed, 1);
+  assert.equal((await upgrade(app, a, app.peer(b))).socket.destroyed, 1);
+  const out = await app.send('/oauth2/sign_out', a, { origin }, 'POST');
   assert.equal(out.status, 200);
-  assert.match(out.headers['set-cookie'][0], /Max-Age=0/);
-  assert.ok(socket.destroy.mock.callCount() === 1 && peer.signal.aborted);
-  assert.equal((await send('/api/check', a)).status, 401);
-  assert.ok(authenticate({ host, cookie: b }));
-  await dispose();
-  assert.equal(authenticate({ host, cookie: b }), undefined);
+  assert.match(out.headers['set-cookie'][0], /^__Host-dsh_sso_login=; .*Max-Age=0$/);
+  assert.equal(socket.destroyed, 1);
+  assert.ok(peer.signal.aborted);
+  assert.equal((await app.send('/api/x', a)).status, 401);
+  assert.ok(app.peer(b));
+  await app.dispose();
+  assert.equal(app.peer(b), undefined);
 });
 
-test('a browser binding and one-time state are both required', async (t) => {
-  const { start, send } = await app(t);
-  const first = await start();
-  const second = await start();
-  assert.equal((await send(first.path)).status, 403);
-  assert.equal((await send(first.path, second.flow)).status, 403);
-  const result = await Promise.all([send(first.path, first.flow), send(first.path, first.flow)]);
-  assert.deepEqual(result.map((r) => r.status).sort(), [200, 403]);
-  assert.equal((await send(first.path, first.flow)).status, 403);
+test('a callback needs its own one-time state and the matching browser cookie', async (t) => {
+  let exchanges = 0;
+  const app = await running(t, {
+    idp: (input, init) => {
+      if (new URL(input).pathname === '/token') exchanges++;
+      return idp(input, init);
+    },
+  });
+  const first = await app.start();
+  const second = await app.start();
+  assert.equal((await app.send(first.path)).status, 403);
+  assert.equal((await app.send(first.path, second.flow)).status, 403);
+  const swapped = first.flow.split('=')[0] + '=' + second.flow.split('=')[1];
+  assert.equal((await app.send(first.path, swapped)).status, 403);
+  assert.equal((await app.send(first.path + '&state=x', first.flow)).status, 403);
+  const results = await Promise.all([app.send(first.path, first.flow), app.send(first.path, first.flow)]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 403]);
+  assert.equal((await app.send(first.path, first.flow)).status, 403);
+  assert.equal(exchanges, 1);
 });
 
-test('expired login flows and sessions are rejected', async (t) => {
-  const { start, send, login, authenticate } = await app(t);
+test('login flows expire after five minutes and sessions after eight hours', async (t) => {
+  const app = await running(t);
   const now = Date.now();
-  const { path, flow } = await start();
-  const session = await login();
+  const { flow, path } = await app.start();
+  const session = await app.login();
+  t.mock.method(Date, 'now', () => now + 301 * 1000);
+  assert.equal((await app.send(path, flow)).status, 403);
+  assert.ok(app.peer(session));
   t.mock.method(Date, 'now', () => now + 9 * 3600 * 1000);
-  assert.equal((await send(path, flow)).status, 403);
-  assert.equal(authenticate({ host, cookie: session }), undefined);
+  assert.equal(app.peer(session), undefined);
 });
 
-test('OIDC verification rejects invalid identity, signature and claims', async (t) => {
-  const { start, send } = await app(t);
+test('the session timer closes open WebSockets', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const app = await running(t);
+  const session = await app.login();
+  const peer = app.peer(session);
+  const { socket } = await upgrade(app, session, peer);
+  t.mock.timers.tick(8 * 3600 * 1000);
+  assert.equal(socket.destroyed, 1);
+  assert.ok(peer.signal.aborted);
+  assert.equal(app.peer(session), undefined);
+});
+
+test('identity tokens with a bad signature, claims or unapproved email are refused without a session', async (t) => {
+  const app = await running(t);
   for (const scenario of [
     'denied',
     'unverified',
@@ -198,275 +316,300 @@ test('OIDC verification rejects invalid identity, signature and claims', async (
     'expired',
     'signature',
     'subject',
+    'unverified-userinfo',
+    'mismatch',
   ]) {
-    const { flow, path } = await start(scenario);
-    const result = await send(path, flow, crossSite);
-    assert.equal(result.status, 403, scenario);
-    assert.doesNotMatch(String(result.headers['set-cookie']), /__Host-dsh_sso_login/);
-    assert.doesNotMatch(result.body, /sample-secret|code=|token=|state=/);
+    const { flow, path } = await app.start(scenario);
+    const res = await app.send(path, flow, crossSite);
+    assert.equal(res.status, 403, scenario);
+    assert.doesNotMatch(String(res.headers['set-cookie']), /__Host-dsh_sso_login/, scenario);
+    assert.doesNotMatch(res.body, /sample-secret|code=|state=/, scenario);
   }
 });
 
-test('supports verified UserInfo and client_secret_post', async (t) => {
-  const { login } = await app(t, mockProvider({ token_endpoint_auth_methods_supported: ['client_secret_post'] }));
-  await login('userinfo');
+test('an email from UserInfo and client_secret_post are accepted', async (t) => {
+  const app = await running(t, {
+    idp: mockProvider({ token_endpoint_auth_methods_supported: ['client_secret_post'] }),
+  });
+  assert.ok(app.peer(await app.login('userinfo')));
 });
 
-test('unavailable or incompatible discovery never issues a cookie, a later retry can recover', async (t) => {
-  let fetchIdp = mockProvider({ code_challenge_methods_supported: ['plain'] });
-  const { send } = await app(t, (...args) => fetchIdp(...args));
-  const failure = await send('/oauth2/start');
-  assert.equal(failure.status, 503);
-  assert.equal(failure.headers['set-cookie'], undefined);
-  fetchIdp = fakeIdp;
-  assert.equal((await send('/oauth2/start')).status, 302);
+test('a provider without S256 or out of reach gets a retry page, and a later attempt recovers', async (t) => {
+  let fetch = mockProvider({ code_challenge_methods_supported: ['plain'] });
+  const app = await running(t, { idp: (...args) => fetch(...args) });
+  const failed = await app.send('/oauth2/start');
+  assert.equal(failed.status, 503);
+  assert.match(failed.body, /Sign-in unavailable/);
+  assert.equal(failed.headers['set-cookie'], undefined);
+  fetch = idp;
+  assert.equal((await app.send('/oauth2/start')).status, 302);
 });
 
-test('rejects missing or unsafe configuration before registering the provider', async (t) => {
-  const { ctx, dir, listeners } = await fixture(t);
-  ctx.webServer.host = '192.0.2.22';
-  await assert.rejects(apply(ctx), /loopback/);
-  ctx.webServer.host = '127.0.0.1';
-  for (const url of ['http://dsh.example.org', origin + '/prefix/', 'https://other.example.org/', origin + '?x=1']) {
-    ctx.webStartup.publicUrl = url;
-    await assert.rejects(apply(ctx));
-  }
-  ctx.webStartup.publicUrl = origin;
-  for (const list of ['', '*@example.org', 'bad@host', 'bad@ex..org']) {
-    await writeFile(join(dir, 'allowed-emails'), list);
-    await assert.rejects(apply(ctx), /allowed-emails|allowed emails/);
-  }
-  await settings(dir);
-  await writeFile(join(dir, 'provider.env'), 'OAUTH2_PROXY_OIDC_ISSUER_URL=http://id.example.org');
-  await assert.rejects(apply(ctx), /HTTPS/);
-  await settings(dir);
-  await rm(join(dir, 'client-secret'));
-  await assert.rejects(apply(ctx), /client-secret/);
-  assert.deepEqual(listeners, {});
-});
-
-test('only the confirmation document allows the browser to send a same-origin form Origin', async (t) => {
-  const { login, send, authenticate } = await app(t);
-  const session = await login();
-  const path = '/oauth2/sign_out?lang=zh';
-  const confirm = await send(path, session);
+test('sign-out is confirmed on a page whose form alone can send the same-origin Origin', async (t) => {
+  const app = await running(t);
+  const session = await app.login();
+  const confirm = await app.send('/oauth2/sign_out?lang=zh', session);
   assert.equal(confirm.headers['referrer-policy'], 'same-origin');
   assert.match(confirm.body, /<html lang="zh">/);
-  assert.match(confirm.body, /<form method="post" action="\/oauth2\/sign_out\?lang=zh">/);
-  assert.match(confirm.body, /<a href="\/">取消<\/a>/);
-  assert.match(confirm.headers['content-security-policy'], /style-src 'sha256-[^']+';/);
-  assert.match(confirm.headers['content-security-policy'], /form-action 'self'/);
+  assert.match(
+    confirm.body,
+    /<form method="post" action="\/oauth2\/sign_out\?lang=zh"><button type="submit">退出登录<\/button><\/form><a href="\/">取消<\/a>/,
+  );
+  const css = /<style>([\s\S]*)<\/style>/.exec(confirm.body)[1];
+  const hash = createHash('sha256').update(css).digest('base64');
+  assert.equal(
+    confirm.headers['content-security-policy'],
+    `default-src 'none'; style-src 'sha256-${hash}'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
+  );
   for (const headers of [{}, { origin: 'null' }, { origin: 'https://other.example.org' }]) {
-    assert.equal((await send(path, session, headers, 'POST')).status, 403);
-    assert.ok(authenticate({ host, cookie: session }));
+    assert.equal((await app.send('/oauth2/sign_out', session, headers, 'POST')).status, 403);
+    assert.ok(app.peer(session));
   }
-  const out = await send(path, session, { origin }, 'POST');
+  const pending = await app.start();
+  // The token cookie DSH sets for this listener is cleared too.
+  const native = 'dsh-auth-' + createHash('sha256').update(host).digest('base64url');
+  const out = await app.send(
+    '/oauth2/sign_out?lang=zh',
+    [session, pending.flow, native + '=x'].join('; '),
+    { origin },
+    'POST',
+  );
+  assert.equal(out.status, 200);
   assert.match(out.body, /已退出 DSH/);
   assert.equal(out.headers['referrer-policy'], 'no-referrer');
-  const anonymous = await send('/oauth2/sign_out');
+  assert.equal(out.headers['set-cookie'].length, 3);
+  assert.equal(out.headers['set-cookie'][2], native + '=; Path=/; HttpOnly; Max-Age=0');
+  assert.equal(app.peer(session), undefined);
+  assert.equal((await app.send(pending.path, pending.flow)).status, 403);
+  const anonymous = await app.send('/oauth2/sign_out', '', { 'accept-language': 'en-US' });
   assert.match(anonymous.body, /Signed out of DSH/);
   assert.doesNotMatch(anonymous.body, /<form/);
 });
 
-test('independent tabs can finish in either order with just one Strict session', async (t) => {
-  const { start, send, ctx } = await app(t);
-  const create = t.mock.method(ctx.connection, 'createPeer');
-  const a = await start();
-  const b = await start();
+test('tabs that finish sign-in in either order share one Strict session', async (t) => {
+  const app = await running(t);
+  const created = t.mock.method(app.ctx.connection, 'createPeer');
+  const a = await app.start();
+  const b = await app.start();
   const cookies = a.flow + '; ' + b.flow;
-  const duplicate = await send(a.path + '&state=other', cookies, crossSite);
-  assert.equal(duplicate.status, 403);
-  assert.equal(duplicate.headers['set-cookie'], undefined);
-  const wrong = await send(a.path, a.flow.split('=')[0] + '=' + b.flow.split('=')[1], crossSite);
-  assert.equal(wrong.status, 403);
-  assert.equal(wrong.headers['set-cookie'], undefined);
-  const responses = await Promise.all([send(b.path, cookies, crossSite), send(a.path, cookies, crossSite)]);
-  for (const response of responses) {
-    assert.equal(response.status, 200);
-    assert.equal(response.headers['referrer-policy'], 'no-referrer');
-    assert.match(response.body, /http-equiv="refresh"/);
+  for (const [path, cookie] of [
+    [a.path + '&state=other', cookies],
+    [a.path, a.flow.split('=')[0] + '=' + b.flow.split('=')[1]],
+  ]) {
+    const refused = await app.send(path, cookie, crossSite);
+    assert.equal(refused.status, 403);
+    assert.equal(refused.headers['set-cookie'], undefined);
   }
-  assert.equal(create.mock.callCount(), 1);
-  assert.equal(
-    responses.flatMap((r) => r.headers['set-cookie']).filter((c) => c.includes('SameSite=Strict')).length,
-    1,
-  );
-  assert.equal((await send(a.path, cookies, crossSite)).status, 403);
-  assert.equal((await send(b.path, cookies, crossSite)).status, 403);
+  const responses = await Promise.all([app.send(b.path, cookies, crossSite), app.send(a.path, cookies, crossSite)]);
+  for (const res of responses) {
+    assert.equal(res.status, 200);
+    assert.equal(res.headers['referrer-policy'], 'no-referrer');
+    assert.match(res.body, /<meta http-equiv="refresh" content="0;url=\/">/);
+  }
+  assert.equal(created.mock.callCount(), 1);
+  const sessions = responses.flatMap((r) => r.headers['set-cookie']).filter((c) => c.includes('SameSite=Strict'));
+  assert.equal(sessions.length, 1);
+  assert.equal((await app.send(a.path, cookies, crossSite)).status, 403);
+  assert.equal((await app.send(b.path, cookies, crossSite)).status, 403);
 });
 
-test('per-browser login limit is bounded and logout cancels every pending tab', async (t) => {
-  const { start, send } = await app(t);
+test('one browser can hold eight pending sign-ins, and sign-out cancels them all', async (t) => {
+  const app = await running(t);
   const tabs = [];
-  for (let i = 0; i < 8; i++) tabs.push(await start());
+  for (let i = 0; i < 8; i++) tabs.push(await app.start());
   const cookies = tabs.map((tab) => tab.flow).join('; ');
-  assert.equal((await send('/oauth2/start', cookies)).status, 429);
-  const out = await send('/oauth2/sign_out', cookies, { origin }, 'POST');
+  const busy = await app.send('/oauth2/start', cookies);
+  assert.equal(busy.status, 429);
+  assert.match(busy.body, /Too many sign-in attempts/);
+  const out = await app.send('/oauth2/sign_out', cookies, { origin }, 'POST');
   assert.equal(out.headers['set-cookie'].length, 9);
-  for (const { path } of tabs) assert.equal((await send(path, cookies, crossSite)).status, 403);
-  assert.equal((await send('/oauth2/start', cookies)).status, 302);
+  for (const { path } of tabs) assert.equal((await app.send(path, cookies, crossSite)).status, 403);
+  assert.equal((await app.send('/oauth2/start', cookies)).status, 302);
 });
 
-test('logout during the code exchange cannot recreate the session', async (t) => {
-  const pending = Promise.withResolvers();
+test('signing out during the code exchange keeps the browser signed out', async (t) => {
+  const reached = Promise.withResolvers();
   const resume = Promise.withResolvers();
-  const { start, send } = await app(t, async (input, init) => {
-    if (new URL(input).pathname === '/token') {
-      pending.resolve();
-      await resume.promise;
-    }
-    return fakeIdp(input, init);
+  const app = await running(t, {
+    idp: async (input, init) => {
+      if (new URL(input).pathname === '/token') {
+        reached.resolve();
+        await resume.promise;
+      }
+      return idp(input, init);
+    },
   });
-  const { flow, path } = await start();
-  const callback = send(path, flow, crossSite);
-  await pending.promise;
-  await send('/oauth2/sign_out', flow, { origin }, 'POST');
+  const { flow, path } = await app.start();
+  const callback = app.send(path, flow, crossSite);
+  await reached.promise;
+  await app.send('/oauth2/sign_out', flow, { origin }, 'POST');
   resume.resolve();
-  const result = await callback;
-  assert.equal(result.status, 403);
-  assert.doesNotMatch(String(result.headers['set-cookie']), /dsh_sso_login/);
+  const res = await callback;
+  assert.equal(res.status, 403);
+  assert.doesNotMatch(String(res.headers['set-cookie']), /dsh_sso_login/);
 });
 
-test('anonymous pages distinguish cancelled, stale, denied and unavailable without reflecting input', async (t) => {
+test('error pages tell the cases apart in the browser language without echoing input or secrets', async (t) => {
   let offline = false;
-  const { start, send, ctx } = await app(t, (input, init) => {
-    if (offline && new URL(input).pathname === '/token') throw new TypeError('sample-secret');
-    return fakeIdp(input, init);
+  const app = await running(t, {
+    idp: (input, init) => {
+      if (offline && new URL(input).pathname === '/token') throw new TypeError('sample-secret');
+      return idp(input, init);
+    },
   });
-  const warnings = [];
-  ctx.logger = { warn: (message) => warnings.push(message) };
-  const zh = { 'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8' };
-  const stale = await send('/oauth2/callback?state=<unsafe>', '', zh);
-  assert.match(stale.body, /登录链接已失效/);
-  const old = await send('/?token=sample-secret', '', zh);
-  assert.match(old.body, /链接不可用/);
-  const first = await start();
-  const cancel = new URL(first.path, origin);
-  cancel.searchParams.delete('code');
-  cancel.searchParams.set('error', 'access_denied');
-  cancel.searchParams.set('error_description', 'sample-secret');
-  const cancelled = await send(cancel.pathname + cancel.search, first.flow, zh);
-  assert.match(cancelled.body, /已取消登录/);
-  const second = await start('denied');
-  const denied = await send(second.path, second.flow, zh);
-  assert.match(denied.body, /没有访问权限/);
-  const third = await start();
+  const zh = { 'accept-language': 'zh-CN,zh;q=0.9' };
+  const pages = [];
+  const expect = async (res, status, title) => {
+    assert.equal(res.status, status);
+    assert.match(res.body, new RegExp('<title>' + title + '</title>'));
+    pages.push(res);
+  };
+  await expect(await app.send('/oauth2/callback?state=<unsafe>', '', zh), 403, '登录链接已失效');
+  await expect(await app.send('/?token=sample-secret', '', zh), 403, '链接不可用');
+  const cancelled = await app.start();
+  const url = new URL(cancelled.path, origin);
+  url.searchParams.delete('code');
+  url.searchParams.set('error', 'access_denied');
+  url.searchParams.set('error_description', 'sample-secret');
+  await expect(await app.send(url.pathname + url.search, cancelled.flow, zh), 403, '已取消登录');
+  const denied = await app.start('denied');
+  await expect(await app.send(denied.path, denied.flow, zh), 403, '没有访问权限');
+  const unavailable = await app.start();
   offline = true;
-  const unavailable = await send(third.path, third.flow, zh);
-  assert.equal(unavailable.status, 503);
-  assert.match(unavailable.body, /暂时无法登录/);
-  assert.match(warnings.join(' '), /unavailable/);
-  for (const res of [stale, old, cancelled, denied, unavailable]) {
+  await expect(await app.send(unavailable.path, unavailable.flow, zh), 503, '暂时无法登录');
+  for (const res of pages) {
     assert.match(res.body, /name="viewport"/);
     assert.equal(res.headers['referrer-policy'], 'no-referrer');
     assert.doesNotMatch(res.body, /sample-secret|<unsafe>|__DSH_BOOT__|@example|<script/);
   }
-  assert.doesNotMatch(warnings.join(' '), /sample-secret|code=|state=|@example/);
+  assert.deepEqual(app.warnings, ['dsh-sso-login: OIDC callback unavailable']);
 });
 
-test('a session creation failure returns a retry page', async (t) => {
-  const { ctx, start, send } = await app(t);
-  ctx.connection.createPeer = () => {
+test('a failure to create the DSH session is a retry page without details', async (t) => {
+  const app = await running(t);
+  app.ctx.connection.createPeer = () => {
     throw new Error('private detail');
   };
-  const { path, flow } = await start();
-  const result = await send(path, flow, crossSite);
-  assert.equal(result.status, 503);
-  assert.match(result.body, /Couldn’t start a session/);
-  assert.doesNotMatch(result.body, /private detail/);
+  const { flow, path } = await app.start();
+  const res = await app.send(path, flow, crossSite);
+  assert.equal(res.status, 503);
+  assert.match(res.body, /Could not start a session/);
+  assert.doesNotMatch(res.body + app.warnings.join(), /private detail/);
 });
 
-test('the session lifetime closes existing WebSockets', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const { login, authenticate, listeners } = await app(t);
-  const session = await login();
-  const headers = { host, cookie: session, origin };
-  const peer = authenticate(headers);
-  const socket = await connect(t, listeners, session, peer);
-  t.mock.timers.tick(8 * 3600 * 1000);
-  assert.equal(socket.destroy.mock.callCount(), 1);
-  assert.ok(peer.signal.aborted);
-  assert.equal(authenticate(headers), undefined);
+test('the settings API is for the administrator, checks the request and rejects stale edits', async (t) => {
+  const app = await running(t);
+  const admin = await app.login();
+  const other = await app.login('other');
+  assert.equal((await app.api('')).status, 403);
+  assert.equal((await app.api(admin, undefined, { 'x-dsh-sso-login': '0' })).status, 403);
+  assert.deepEqual(await (await app.api(other)).json(), { notice: 'adminOnly' });
+  const reply = await app.api(admin);
+  assert.equal(reply.headers.get('cache-control'), 'private, no-store');
+  const { config, canDisableToken } = await reply.json();
+  assert.equal(canDisableToken, true);
+  assert.doesNotMatch(JSON.stringify(config), /secret/i);
+  const { secret, ...visible } = sample;
+  assert.deepEqual({ ...config, revision: '' }, { ...visible, revision: '', callback: origin + '/oauth2/callback' });
+  const change = { ...config, secret: '', emails: ['user@example.org', 'guest@example.net'] };
+  const status = async (...args) => (await app.api(...args)).status;
+  assert.equal(await status(other, change), 403);
+  assert.equal(await status(admin, change, { origin: 'null' }), 403);
+  assert.equal(await status(admin, change, { 'content-type': 'text/plain' }), 415);
+  assert.equal(await status(admin, JSON.stringify({ ...change, pad: 'x'.repeat(65536) })), 413);
+  assert.equal(await status(admin, '{'), 400);
+  assert.equal(await status(admin, { ...change, revision: 'old' }), 409);
+  assert.equal(await status(admin, { ...change, emails: ['guest@example.net'] }), 400);
+  assert.equal(await status(admin, { ...change, emails: ['user@example.org', '*@example.org'] }), 400);
+  // Moving to another issuer or client needs the secret again.
+  assert.equal(
+    (await (await app.api(admin, { ...change, issuer: 'https://other.example.org' })).json()).error,
+    'secret',
+  );
+  assert.equal((await (await app.api(admin, { ...change, clientId: 'another' })).json()).error, 'secret');
+
+  const pending = await app.start('other');
+  const otherPeer = app.peer(other);
+  const results = await Promise.all([app.api(admin, change), app.api(admin, change)]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  assert.equal(await status(admin, change), 409);
+  assert.ok(otherPeer.signal.aborted);
+  assert.equal(app.peer(other), undefined);
+  assert.ok(app.peer(admin));
+  assert.equal((await app.send(pending.path, pending.flow, crossSite)).status, 403);
+  const file = join(app.dir, 'settings.json');
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { ...sample, emails: change.emails });
+  const removed = await app.start('other');
+  assert.equal((await app.send(removed.path, removed.flow, crossSite)).status, 403);
+
+  // A new secret signs everyone else out but keeps the editing administrator.
+  const guest = await app.login('guest');
+  assert.ok(app.peer(guest));
+  const latest = (await (await app.api(admin)).json()).config;
+  const saved = await app.api(admin, { ...latest, secret: 'new-client-secret' });
+  assert.equal(saved.status, 200);
+  assert.doesNotMatch(await saved.text(), /secret/);
+  assert.equal(app.peer(guest), undefined);
+  assert.ok(app.peer(admin));
 });
 
-test('legacy access does not silently promote the first allowed address', async (t) => {
-  const { login, settings } = await app(t);
-  const cookie = await login();
-  assert.deepEqual(await (await settings(cookie)).json(), { notice: 'external' });
-  assert.equal((await settings(cookie, {})).status, 403);
-});
-
-test('settings are administrator-only, reject stale edits and immediately revoke removed addresses', async (t) => {
-  const { login, settings, dir, authenticate, send, start } = await app(t, fakeIdp, 'user@example.org');
-  const admin = await login();
-  const other = await login('other');
-  const pending = await start('other');
-  assert.equal((await settings('')).status, 403);
-  assert.equal((await settings(admin, undefined, { 'X-DSH-SSO-Login': '0' })).status, 403);
-  const limited = await (await settings(other)).json();
-  assert.deepEqual(limited, { notice: 'adminOnly' });
-  const initial = await (await settings(admin)).json();
-  assert.equal(initial.canDisableToken, true);
-  assert.equal(initial.config.callback, origin + '/oauth2/callback');
-  assert.equal(initial.config.issuer, issuer);
-  assert.doesNotMatch(JSON.stringify(initial), /sample-secret|secret/i);
-  const change = { ...initial.config, secret: '', emails: ['user@example.org', 'guest@example.net'] };
-  assert.equal((await settings(other, change)).status, 403);
-  assert.equal((await settings(admin, change, { origin: 'null' })).status, 403);
-  assert.equal((await settings(admin, { ...change, emails: ['guest@example.net'] })).status, 400);
-  assert.equal((await settings(admin, { ...change, emails: ['user@example.org', '*@example.org'] })).status, 400);
-  assert.equal((await settings(admin, { ...change, issuer: 'https://other.example.org' })).status, 400);
-  assert.equal((await settings(admin, { ...change, clientId: 'another' })).status, 400);
-  const peer = authenticate({ host, cookie: other });
-  assert.ok(peer);
-  const responses = await Promise.all([settings(admin, change), settings(admin, change)]);
-  assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
-  assert.equal((await settings(admin, change)).status, 409);
-  assert.ok(peer.signal.aborted);
-  assert.equal(authenticate({ host, cookie: other }), undefined);
-  assert.ok(authenticate({ host, cookie: admin }));
-  assert.equal((await send(pending.path, pending.flow, crossSite)).status, 403);
-  const saved = join(dir, 'settings.json');
-  assert.equal((await stat(saved)).mode & 0o777, 0o600);
-  const file = JSON.parse(await readFile(saved, 'utf8'));
-  assert.equal(file.secret, 'sample-secret');
-  assert.equal(file.admin, 'user@example.org');
-  assert.match(await readFile(join(dir, 'allowed-emails'), 'utf8'), /other\+test/);
-  assert.equal((await send('/oauth2/setup')).status, 401);
-  const fresh = await start('other');
-  assert.equal((await send(fresh.path, fresh.flow, crossSite)).status, 403);
-  const active = await login('guest');
-  assert.ok(authenticate({ host, cookie: active }));
-  const reloaded = await (await settings(admin)).json();
-  const update = await settings(admin, { ...reloaded.config, secret: 'new-client-secret' });
-  assert.equal(update.status, 200);
-  assert.doesNotMatch(await update.text(), /new-client-secret/);
-  assert.equal(authenticate({ host, cookie: active }), undefined);
-  assert.ok(authenticate({ host, cookie: admin }));
-});
-
-test('an empty profile is configured only by a native owner in Settings', async (t) => {
-  const { dir, ctx, settings } = await fixture(t, { legacy: false });
-  t.mock.method(globalThis, 'fetch', fakeIdp);
-  let tokenEnabled = false;
-  ctx.provide = (name) => {
-    assert.equal(name, 'dshSsoToken');
-    tokenEnabled = true;
-    return async () => {
-      tokenEnabled = false;
-    };
-  };
-  ctx.connection.authentication.authenticate = (req) =>
-    tokenEnabled && req.headers.get('cookie') === 'native=test' ? { peer: {} } : { rejection: 401 };
-  await apply(ctx);
-  assert.equal(tokenEnabled, true);
-  const send = (body) => settings('native=test', body);
-  assert.equal((await settings('')).status, 403);
-  const { config, canDisableToken } = await (await send()).json();
+test('an empty profile is set up by the token owner, who cannot turn token sign-in off', async (t) => {
+  const app = await running(t, { settings: false });
+  assert.ok(app.tokenOn());
+  const owner = 'native=token';
+  assert.equal((await app.api('')).status, 403);
+  const { config, canDisableToken } = await (await app.api(owner)).json();
   assert.equal(canDisableToken, false);
+  assert.deepEqual(config.emails, []);
   assert.equal(config.enabled, false);
   assert.equal(config.disableToken, false);
-  const initial = {
+  const setup = {
+    ...config,
+    issuer,
+    clientId: 'sample-client',
+    secret: 'sample-secret',
+    admin: 'User@example.org',
+    emails: ['user@example.org'],
+  };
+  assert.equal((await app.api('', setup)).status, 403);
+  assert.equal((await app.api(owner, { ...setup, disableToken: true })).status, 400);
+  assert.equal((await app.api(owner, { ...setup, enabled: true, disableToken: true })).status, 400);
+  const saved = await (await app.api(owner, setup)).json();
+  assert.equal(saved.config.admin, 'user@example.org');
+  assert.equal(saved.config.enabled, false);
+  assert.doesNotMatch(JSON.stringify(saved), /sample-secret/);
+  const enabled = await (await app.api(owner, { ...saved.config, secret: '', enabled: true })).json();
+  assert.equal(enabled.config.enabled, true);
+  assert.equal(enabled.config.disableToken, false);
+  const refused = await app.api(owner, { ...enabled.config, secret: '', disableToken: true });
+  assert.equal((await refused.json()).error, 'loginRequired');
+  assert.ok(app.tokenOn());
+  const disabled = await app.api(owner, { ...enabled.config, secret: '', enabled: false });
+  assert.equal(disabled.status, 200);
+  assert.equal(JSON.parse(await readFile(join(app.dir, 'settings.json'), 'utf8')).enabled, false);
+  const reenabled = await (
+    await app.api(owner, { ...(await disabled.json()).config, secret: '', enabled: true })
+  ).json();
+  assert.equal(reenabled.config.enabled, true);
+
+  // The administrator, signed in through single sign-on, can turn it off.
+  const admin = await app.login();
+  const current = (await (await app.api(admin)).json()).config;
+  assert.equal((await app.api(admin, { ...current, secret: '', disableToken: true })).status, 200);
+  assert.equal(app.tokenOn(), false);
+  assert.equal((await app.api(owner)).status, 403);
+  assert.equal((await app.send('/?token=x')).status, 403);
+});
+
+test('without an HTTPS public URL settings can be saved but single sign-on stays off', async (t) => {
+  const app = await fakeHost(t, { settings: false });
+  app.ctx.webStartup.publicUrl = undefined;
+  await app.apply();
+  const owner = 'native=token';
+  const { config } = await (await app.api(owner, undefined, { origin: 'http://' + host })).json();
+  assert.equal(config.callback, '');
+  const setup = {
     ...config,
     issuer,
     clientId: 'sample-client',
@@ -474,18 +617,10 @@ test('an empty profile is configured only by a native owner in Settings', async 
     admin: 'user@example.org',
     emails: ['user@example.org'],
   };
-  assert.equal((await settings('', initial)).status, 403);
-  assert.equal((await send({ ...initial, disableToken: true })).status, 400);
-  assert.equal((await send({ ...initial, enabled: true, disableToken: true })).status, 400);
-  const saved = await (await send(initial)).json();
-  assert.equal(saved.config.enabled, false);
-  assert.doesNotMatch(JSON.stringify(saved), /sample-secret/);
-  const enabled = await (await send({ ...saved.config, secret: '', enabled: true })).json();
-  assert.equal(enabled.config.enabled, true);
-  assert.equal(enabled.config.disableToken, false);
-  const rejected = await send({ ...enabled.config, secret: '', disableToken: true });
-  assert.equal((await rejected.json()).error, 'loginRequired');
-  assert.equal(tokenEnabled, true);
-  assert.equal((await send({ ...enabled.config, secret: '', enabled: false })).status, 200);
-  assert.equal(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).enabled, false);
+  const headers = { origin: 'http://' + host };
+  assert.equal((await (await app.api(owner, { ...setup, enabled: true }, headers)).json()).error, 'https');
+  assert.equal((await app.api(owner, setup, headers)).status, 200);
+  const home = await app.send('/');
+  assert.equal(home.status, 401);
+  assert.match(home.body, /Sign in with a token/);
 });

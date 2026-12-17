@@ -1,5 +1,6 @@
+// Runs the packed plugin in a real DSH Web under a throwaway HOME. Shared by dsh.mjs and browser.mjs.
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -35,65 +36,37 @@ export function harness(root, { host, origin, issuer, settings }) {
   let child;
   let logs = '';
 
-  async function install(extras = [], initialize = true) {
+  async function install({ settings: initialize = true } = {}) {
     if (initialize) await settings(root);
-    const archive = resolve('artifacts', pkg.name.replace(/^@/, '').replace('/', '-') + '-' + pkg.version + '.tgz');
-    for (const file of [archive, ...extras]) {
-      execFileSync(process.execPath, [cli, 'plugin', '--profile', 'web', 'add', '--offline', resolve(file)], options);
-    }
-    await writeFile(
-      join(root, 'test.yml'),
-      ['session-telemetry-otel', 'cua-runtime', 'ui-cua', 'session-log-download']
-        .map((id) => '- id: ' + id + '\n  disabled: true\n')
-        .join(''),
-    );
+    const archive = resolve('artifacts', pkg.name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz');
+    execFileSync(process.execPath, [cli, 'plugin', '--profile', 'web', 'add', '--offline', archive], options);
+    // Host plugins the login tests do not need, which would otherwise export telemetry or start helpers.
+    const unused = ['session-telemetry-otel', 'cua-runtime', 'ui-cua', 'session-log-download'];
+    await writeFile(join(root, 'test.yml'), unused.map((id) => `- id: ${id}\n  disabled: true\n`).join(''));
   }
 
+  // Resolves once `ready` appears in the output; with `?token=` it returns the printed sign-in link.
   async function launch(port, args = [], ready = 'dsh sso: ' + origin + '/') {
     logs = '';
     const mock = fileURLToPath(new URL('./mock-fetch.mjs', import.meta.url));
-    child = spawn(
-      process.execPath,
-      [
-        '--import',
-        mock,
-        cli,
-        'web',
-        '--patch',
-        './test.yml',
-        '--no-open',
-        '--host',
-        '127.0.0.1',
-        '--port',
-        String(port),
-        '--public-url',
-        origin + '/',
-        '--trusted-host',
-        host,
-        ...args,
-      ],
-      options,
-    );
-    for (const stream of [child.stdout, child.stderr]) stream.on('data', (line) => (logs += line));
+    const web = ['web', '--patch', './test.yml', '--no-open', '--host', '127.0.0.1', '--port', String(port)];
+    const site = ['--public-url', origin + '/', '--trusted-host', host];
+    child = spawn(process.execPath, ['--import', mock, cli, ...web, ...site, ...args], options);
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => (logs += chunk));
     for (let i = 0; i < 150 && child.exitCode === null && !logs.includes(ready); i++) await delay(100);
     assert.ok(logs.includes(ready), 'Missing startup message: ' + ready);
     assert.ok(!logs.includes('sample-secret'));
-    if (ready === '?token=') {
-      const match = logs.match(/https?:\/\/[^\s]+\?token=[^\s]+/);
-      assert.ok(match);
-      return match[0];
-    }
+    if (ready === '?token=') return logs.match(/https?:\/\/\S+\?token=\S+/)[0];
     assert.ok(!logs.includes('?token='));
   }
 
   async function stop() {
-    if (child && child.exitCode === null && child.signalCode === null) {
-      const exit = once(child, 'exit');
-      child.kill();
-      const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
-      await exit;
-      clearTimeout(timer);
-    }
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    const exit = once(child, 'exit');
+    child.kill();
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
+    await exit;
+    clearTimeout(timer);
   }
 
   return {

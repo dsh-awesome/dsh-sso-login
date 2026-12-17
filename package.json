@@ -1,6 +1,6 @@
 {
   "name": "@dsh-awesome/dsh-sso-login",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "icon": "./icon.png",
   "description": "Sign in to DSH Web with OpenID Connect and manage access by email.",
   "private": true,
@@ -17,7 +17,6 @@
     "dist",
     "icon.png",
     "locale",
-    "docs",
     "examples",
     "cordis.patch.yml"
   ],
@@ -30,7 +29,6 @@
     "prepack": "npm run build"
   },
   "engines": {
-    "node": ">=22.18",
     "dsh": "0.3.0-rc.2 || 0.3.0-rc.3"
   },
   "dsh": {

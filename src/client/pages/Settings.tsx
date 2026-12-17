@@ -1,43 +1,43 @@
 import * as React from 'react';
-import { Button, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client';
+import { StateDot, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client';
 
 import { settingsPath, type Access, type SaveError, type SaveRequest } from '../../shared';
-import { Administration, type Editor } from '../components/Administration';
-import { SettingsDialog } from '../components/SettingsDialog';
-import type { ClientContext } from '../context';
-import { getText } from '../locale';
+import { Administration } from '../components/Administration';
+import { Notice } from '../components/Notice';
+import { SettingsDialog, type Editor } from '../components/SettingsDialog';
+import { text } from '../locale';
 
-export function Settings({ locale }: Pick<ClientContext, 'locale'>) {
-  const text = React.useSyncExternalStore(
-    (notify) => locale.subscribe(notify),
-    () => getText(locale.getSnapshot().active),
-  );
+// Longer than the server's 10 s OpenID discovery timeout.
+const requestTimeout = 30_000;
+
+export function Settings() {
+  const lifetime = React.useRef<AbortController>(undefined);
   const [access, setAccess] = React.useState<Access>();
   const [error, setError] = React.useState<SaveError>();
   const [saved, setSaved] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [editor, setEditor] = React.useState<Editor>();
+  const admin = access && 'config' in access ? access : undefined;
 
-  function edit(next?: Editor) {
+  function open(next?: Editor) {
     setSaved(false);
     setError(undefined);
     setEditor(next);
   }
 
-  const admin = access && 'config' in access && { ...access, text, saving, save };
-
   function save(changes: Partial<SaveRequest>) {
-    if (saving || !admin) return;
+    if (!admin) return;
     const { callback, ...values } = admin.config;
     void update({ ...values, secret: '', ...changes });
   }
 
-  async function update(body?: SaveRequest, signal?: AbortSignal) {
+  async function update(body?: SaveRequest) {
+    const signal = AbortSignal.any([lifetime.current!.signal, AbortSignal.timeout(requestTimeout)]);
     setError(undefined);
     setSaved(false);
     setSaving(true);
     try {
-      const response = await fetch(settingsPath, {
+      const response = await fetch(new URL(settingsPath.slice(1), document.baseURI), {
         method: body ? 'POST' : 'GET',
         headers: { 'X-DSH-SSO-Login': '1', 'Content-Type': 'application/json' },
         body: body && JSON.stringify(body),
@@ -45,48 +45,67 @@ export function Settings({ locale }: Pick<ClientContext, 'locale'>) {
         cache: 'no-store',
         redirect: 'error',
       });
-      const data = await response.json();
-      if (signal?.aborted) return;
+      const data = await response.json().catch(() => undefined);
+      if (lifetime.current!.signal.aborted) return;
       if (!response.ok) {
-        setError(Object.hasOwn(text.errors, data?.error) ? data.error : 'network');
+        const code = data?.error ?? (response.status === 401 || response.status === 403 ? 'forbidden' : 'network');
+        setError(Object.hasOwn(text.errors, code) ? code : 'network');
         return;
       }
       setEditor(undefined);
       setAccess(data);
       setSaved(!!body?.secret);
     } catch {
-      if (!signal?.aborted) setError('network');
+      if (!lifetime.current!.signal.aborted) setError('network');
     } finally {
-      if (!signal?.aborted) setSaving(false);
+      if (!lifetime.current!.signal.aborted) setSaving(false);
     }
   }
 
   React.useEffect(() => {
     const controller = new AbortController();
-    void update(undefined, controller.signal);
+    lifetime.current = controller;
+    void update();
     return () => controller.abort();
   }, []);
 
-  const notice = error && (
-    <div role="alert" className="row">
-      <span>{error === 'invalid' && editor === 'add' ? text.invalidEmail : text.errors[error]}</span>
-      {(!access || error === 'conflict' || error === 'forbidden') && (
-        <Button size="sm" variant="outline" disabled={saving} onClick={() => void update()}>
-          {text.reload}
-        </Button>
-      )}
-    </div>
-  );
+  const reload = error === 'conflict' || error === 'forbidden';
+  const message = error && (error === 'invalid' && editor === 'add' ? text.users.invalidEmail : text.errors[error]);
+  const action =
+    !access || reload
+      ? { label: reload ? text.common.reload : text.common.retry, disabled: saving, onClick: () => void update() }
+      : undefined;
 
   return (
     <section className="dsh-sso-login-settings">
       <h2>{text.title}</h2>
-      {saved && <Toast text={text.saved} tone="success" onDone={() => setSaved(false)} />}
-      {!editor && notice}
-      {!access && !error && <p role="status">{text.loading}</p>}
-      {access && 'notice' in access && <p>{text[access.notice]}</p>}
-      {admin && <Administration {...admin} onOpen={edit} />}
-      {admin && editor && <SettingsDialog {...admin} editor={editor} notice={notice} onCancel={() => edit()} />}
+      {saved && <Toast text={text.common.saved} tone="success" onDone={() => setSaved(false)} />}
+      {!editor && message && <Notice block message={message} action={action} />}
+      {!access && !error && (
+        <div className="dsh-sso-login-loading" role="status" aria-label={text.common.loading}>
+          <StateDot state="ongoing" />
+        </div>
+      )}
+      {access && 'notice' in access && <p>{text.adminOnly}</p>}
+      {admin && (
+        <Administration
+          config={admin.config}
+          canDisableToken={admin.canDisableToken}
+          saving={saving}
+          save={save}
+          onOpen={open}
+        />
+      )}
+      {admin && editor && (
+        <SettingsDialog
+          config={admin.config}
+          editor={editor}
+          saving={saving}
+          notice={message && <Notice message={message} action={action} />}
+          save={save}
+          onCancel={() => open()}
+        />
+      )}
     </section>
   );
 }

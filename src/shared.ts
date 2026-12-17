@@ -1,6 +1,6 @@
 export const name = 'dsh-sso-login';
-export const emailLimit = 100;
 export const settingsPath = '/api/dsh-sso-login/settings';
+export const emailLimit = 100;
 
 export interface LoginConfig {
   issuer: string;
@@ -13,8 +13,11 @@ export interface LoginConfig {
 
 export type Access =
   | { config: LoginConfig & { revision: string; callback: string }; canDisableToken: boolean }
-  | { notice: 'adminOnly' | 'external' };
+  | { notice: 'adminOnly' };
 
+export type SaveRequest = LoginConfig & { revision: string; secret: string };
+
+// `network` is reported by the client when the request itself fails.
 export type SaveError =
   | 'invalid'
   | 'secret'
@@ -25,5 +28,3 @@ export type SaveError =
   | 'network'
   | 'loginRequired'
   | 'https';
-
-export type SaveRequest = LoginConfig & { revision: string; secret: string };

@@ -4,22 +4,58 @@
 
 ## 安装
 
-在 DSH Web 的「插件 → 添加插件」中输入 `@dsh-awesome/dsh-sso-login`，按[部署指南](../docs/deploy.md)配置 HTTPS。
+在 DSH Web 的“插件 → 添加插件”中输入 `@dsh-awesome/dsh-sso-login`。也可以用运行 DSH Web 的账号执行以下命令，保持 `DSH_HOME` 一致。
+
+```sh
+dsh plugin --profile web add @dsh-awesome/dsh-sso-login
+```
+
+支持 DSH Web 0.3.0-rc.2 和 0.3.0-rc.3。建议使用专用的非 root 账号运行 DSH，所有获准登录的用户都能以该账号的权限操作文件和执行命令。
+
+单点登录需要 HTTPS。HTTP 仅允许监听 `127.0.0.1` 或 `::1`，由反向代理提供 HTTPS。也可以用 `--tls-cert` 和 `--tls-key` 直接启用。
+
+```sh
+dsh web --no-open --host 127.0.0.1 --port 3080 \
+  --public-url https://dsh.example.org/ --trusted-host dsh.example.org
+```
+
+将 `dsh.example.org` 换成实际域名，使用站点根路径。反向代理需保留 Host 和 Cookie，转发 WebSocket 和所有路径，避免在日志中记录登录令牌和回调参数。使用 Caddy 时，站点配置如下。
+
+```caddyfile
+dsh.example.org {
+    reverse_proxy 127.0.0.1:3080
+}
+```
+
+插件会关闭 Web 端的二维码登录和设备配对。若同时使用“网页桥接”，请确认其 Web 端无需设备配对即可运行。
 
 ## 使用
 
-首次使用 Token 链接登录，在「设置 → 单点登录」中点击「配置」，填写身份服务信息和管理员邮箱。
+1. 在身份服务中创建机密 Web 客户端，启用授权码模式和 PKCE S256，请求 `openid profile email`。支持 `client_secret_basic` 和 `client_secret_post`。
+2. 用启动链接登录 DSH，在“设置 → 单点登录”中复制回调地址（如 `https://dsh.example.org/oauth2/callback`），登记到身份服务。
+3. 点击“配置”，填写 Issuer URL、Client ID、Client Secret 和管理员邮箱。保存后开启“启用单点登录”。
+4. 在无痕窗口打开 DSH Web，用管理员邮箱验证登录。确认无误后可在该窗口开启“停用令牌登录”，已有的令牌连接会断开，启动链接和 `/connect` 随之失效。
 
-- **登录方式** 启用单点登录后，未登录用户打开 DSH Web 会自动跳转到身份服务。用管理员邮箱完成单点登录后，可以禁用 Token 登录。
-- **授权邮箱** 点击「添加」授权其他用户。移除邮箱后，该用户的单点登录会话立即失效。
-- **退出登录** 访问 `/oauth2/sign_out` 并确认退出。
+- **授权邮箱** 点击“添加”授权其他用户，最多 100 个，忽略大小写。移除邮箱后，该用户的会话立即失效。身份服务需返回已验证的邮箱（`email_verified: true`）。
+- **修改设置** 只有令牌用户和管理员可以修改。修改 Issuer URL 或 Client ID 时需重新填写 Client Secret，更换凭据会断开其他单点登录会话。
+- **会话** 8 小时后或 DSH 重启时失效。访问 `/oauth2/sign_out` 并确认即可退出，不会退出身份服务。停用身份服务账号不会立即断开 DSH，需要立即撤销时请移除对应邮箱。
 
 所有获准登录的用户都拥有实例所有者权限，共享工作区和会话。请只添加你信任的用户。
+
+## 恢复访问与卸载
+
+配置保存在 Web profile 下的 `dsh-sso-login/settings.json`，包含 Client Secret，权限为 `0600`。设置 `DSH_SSO_DIR` 可改用其他绝对路径。界面保存立即生效，手动修改文件后需重启。
+
+- **恢复令牌登录** 在“登录方式”中关闭“停用令牌登录”。无法登录时，先关闭公网入口并停止 Web，将 `settings.json` 中的 `disableToken` 改为 `false`，重启后使用新的启动链接。
+- **强制单点登录** 如需在插件未加载时也关闭令牌登录，先验证单点登录，再给 `dsh web` 添加 `--patch /absolute/path/sso-only.patch.yml`，内容见[示例文件](../examples/sso-only.patch.yml)。恢复令牌登录前需去掉该参数并重启。
+- **卸载** 关闭公网入口并停止 Web，去掉额外的 `--patch` 参数，运行 `dsh plugin --profile web remove @dsh-awesome/dsh-sso-login`，重启后恢复 DSH 默认登录。
 
 ## 开发
 
 ```sh
 npm ci
 npm run check
-npm pack
+npm pack --pack-destination artifacts
 ```
+
+打包后，设置 `DSH_CLI` 指向本机 `@deepseek-ai/dsh/lib/bin.js`，运行 `npm run test:dsh`。浏览器测试 `npm run test:browser` 还需 OpenSSL、Chrome 和 Playwright Core，可通过 `CHROME_PATH` 和 `PLAYWRIGHT_MODULE` 指定路径。

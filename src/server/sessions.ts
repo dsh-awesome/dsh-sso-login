@@ -39,7 +39,7 @@ export function createSessions(ctx: Host, host: string) {
     try {
       await session.peer.dispose();
     } catch {
-      ctx.logger?.warn(name + ': failed to release a DSH peer');
+      ctx.logger.warn(name + ': failed to release a DSH peer');
     }
   }
 
@@ -70,7 +70,7 @@ export function createSessions(ctx: Host, host: string) {
     const authority = headers instanceof Headers ? headers.get('host') : headers.host;
     if (authority !== host) return;
     const session = sessions.get(cookie(headers, sessionCookie));
-    if (session && session.expires > Date.now() && !session.peer.signal.aborted) return session;
+    if (session && session.expires > Date.now()) return session;
   }
 
   async function restrict(emails: Set<string>, disconnectOthers: boolean, keep?: Session) {

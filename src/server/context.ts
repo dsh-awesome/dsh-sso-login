@@ -9,7 +9,7 @@ export interface Peer {
 }
 
 export interface Host {
-  logger?: { warn(message: string): void };
+  logger: { warn(message: string): void };
   profileContext: { name: string; dir: string };
   webStartup: { publicUrl?: string; trustedHosts: string[] };
   webServer: { host: string; protocol: string };
@@ -42,12 +42,10 @@ export interface Host {
   on(
     event: 'webserver/upgrade',
     handle: (req: IncomingMessage, socket: Duplex, head: Buffer, peer: Peer | undefined, next: Next) => Promise<void>,
-    options?: { prepend: boolean },
   ): void;
   on(
     event: 'webserver/entry-url',
     handle: (base: string, entries: { label: string; url: string; open: boolean }[]) => void,
-    options?: { prepend: boolean },
   ): void;
   effect(effect: () => () => Promise<void>): void;
 }

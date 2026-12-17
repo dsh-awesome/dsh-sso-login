@@ -6,7 +6,6 @@ import { cookie, setCookie } from './sessions';
 
 const prefix = '__Host-dsh_sso_flow_';
 const lifetime = 300;
-const statePattern = /^[A-Za-z0-9_-]{43}$/;
 
 interface Attempt extends Flow {
   key: string;
@@ -48,7 +47,7 @@ export function createFlows() {
 
   function claim(headers: IncomingHttpHeaders, url: URL) {
     const states = url.searchParams.getAll('state');
-    if (states.length !== 1 || !statePattern.test(states[0])) return;
+    if (states.length !== 1) return;
     const flow = lookup(headers, states[0]);
     if (!flow || flow.used || flow.expires <= Date.now()) return;
     // Keep the attempt cancellable by sign-out while the provider is responding.
