@@ -12,7 +12,7 @@ export interface Host {
   logger: { warn(message: string): void };
   profileContext: { name: string; dir: string };
   webStartup: { publicUrl?: string; trustedHosts: string[] };
-  webServer: { host: string; protocol: string };
+  webServer: { host: string; port: number; protocol: string };
   connection: {
     fetch: {
       register(route: {
@@ -34,6 +34,7 @@ export interface Host {
       }
     | undefined;
   provide(service: 'dshSsoToken', value: object): () => Promise<void>;
+  provide(service: 'dshSsoAddress', value: { trustedHosts: string[] }): () => Promise<void>;
   on(
     event: 'webserver/request',
     handle: (req: IncomingMessage, res: ServerResponse, next: Next) => Promise<void>,
@@ -49,3 +50,8 @@ export interface Host {
   ): void;
   effect(effect: () => () => Promise<void>): void;
 }
+
+/** What the plugin sees before the services it waits for are ready. */
+export type Root = Pick<Host, 'logger' | 'profileContext' | 'webStartup' | 'provide'> & {
+  inject(services: string[], apply: (scope: Host) => Promise<void>): void;
+};

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { StateDot, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client';
 
-import { settingsPath, type Access, type SaveError, type SaveRequest } from '../../shared';
+import { addressPath, settingsPath, type Access, type SaveError, type SaveRequest } from '../../shared';
 import { Administration } from '../components/Administration';
 import { Notice } from '../components/Notice';
 import { SettingsDialog, type Editor } from '../components/SettingsDialog';
@@ -31,13 +31,17 @@ export function Settings() {
     void update({ ...values, secret: '', ...changes });
   }
 
-  async function update(body?: SaveRequest) {
+  function move(address: string) {
+    if (admin) void update({ revision: admin.config.revision, address }, addressPath);
+  }
+
+  async function update(body?: SaveRequest | { revision: string; address: string }, path = settingsPath) {
     const signal = AbortSignal.any([lifetime.current!.signal, AbortSignal.timeout(requestTimeout)]);
     setError(undefined);
     setSaved(false);
     setSaving(true);
     try {
-      const response = await fetch(new URL(settingsPath.slice(1), document.baseURI), {
+      const response = await fetch(new URL(path.slice(1), document.baseURI), {
         method: body ? 'POST' : 'GET',
         headers: { 'X-DSH-SSO-Login': '1', 'Content-Type': 'application/json' },
         body: body && JSON.stringify(body),
@@ -54,7 +58,7 @@ export function Settings() {
       }
       setEditor(undefined);
       setAccess(data);
-      setSaved(!!body?.secret);
+      setSaved(!!body && 'secret' in body && !!body.secret);
     } catch {
       if (!lifetime.current!.signal.aborted) setError('network');
     } finally {
@@ -70,7 +74,13 @@ export function Settings() {
   }, []);
 
   const reload = error === 'conflict' || error === 'forbidden';
-  const message = error && (error === 'invalid' && editor === 'add' ? text.users.invalidEmail : text.errors[error]);
+  const message =
+    error &&
+    (error === 'invalid' && editor === 'add'
+      ? text.users.invalidEmail
+      : error === 'https' && admin?.address
+        ? text.address.missing
+        : text.errors[error]);
   const action =
     !access || reload
       ? { label: reload ? text.common.reload : text.common.retry, disabled: saving, onClick: () => void update() }
@@ -91,6 +101,7 @@ export function Settings() {
         <Administration
           config={admin.config}
           canDisableToken={admin.canDisableToken}
+          address={admin.address}
           saving={saving}
           save={save}
           onOpen={open}
@@ -102,7 +113,9 @@ export function Settings() {
           editor={editor}
           saving={saving}
           notice={message && <Notice message={message} action={action} />}
+          address={admin.address?.saved}
           save={save}
+          move={move}
           onCancel={() => open()}
         />
       )}

@@ -12,8 +12,8 @@ const idp = mockProvider();
 const crossSite = { 'sec-fetch-mode': 'navigate', 'sec-fetch-site': 'cross-site' };
 const settingsPath = '/api/dsh-sso-login/settings';
 
-// A fake DSH host. `settings: false` starts from an empty profile.
-async function fakeHost(t, { idp: fetch = idp, settings: initial = {} } = {}) {
+// A fake DSH host. `settings: false` starts from an empty profile; `bridge: false` leaves Web Bridge out.
+async function fakeHost(t, { idp: fetch = idp, settings: initial = {}, profile = 'web', bridge = true } = {}) {
   t.mock.method(globalThis, 'fetch', fetch);
   const dir = await mkdtemp(join(tmpdir(), 'sso-test-'));
   const previous = process.env.DSH_SSO_DIR;
@@ -29,19 +29,29 @@ async function fakeHost(t, { idp: fetch = idp, settings: initial = {} } = {}) {
   const hooks = {};
   const warnings = [];
   const provided = [];
+  const addresses = [];
+  const injected = [];
   let authenticator;
   let dispose;
+  let pending;
   const ctx = {
     logger: { warn: (message) => warnings.push(message) },
-    profileContext: { name: 'web', dir },
-    webServer: { host: '127.0.0.1', protocol: 'http:' },
-    webStartup: { publicUrl: origin + '/', trustedHosts: [host] },
+    profileContext: { name: profile, dir },
+    webServer: { host: '127.0.0.1', port: 3080, protocol: 'http:' },
+    webStartup: profile === 'web' ? { publicUrl: origin + '/', trustedHosts: [host] } : { trustedHosts: [] },
     get: () => undefined,
-    provide(name) {
+    provide(name, value) {
+      if (name === 'dshSsoAddress') return void addresses.push(value);
       assert.equal(name, 'dshSsoToken');
+      // Like DSH, a service can have only one provider at a time.
+      if (tokenOn()) throw new Error('service "dshSsoToken" has been registered');
       const entry = { active: true };
       provided.push(entry);
       return async () => (entry.active = false);
+    },
+    inject(services, apply) {
+      injected.push(services);
+      if (bridge || !services.includes('dshWebBridge')) pending = apply(ctx);
     },
     effect: (setup) => (dispose = setup()),
     on: (event, fn) => (hooks[event] = fn),
@@ -121,7 +131,13 @@ async function fakeHost(t, { idp: fetch = idp, settings: initial = {} } = {}) {
     hooks,
     warnings,
     tokenOn,
-    apply: () => apply(ctx),
+    addresses,
+    injected,
+    async apply() {
+      pending = undefined;
+      await apply(ctx);
+      await pending;
+    },
     dispose: () => dispose(),
     peer: (cookie, headerHost = host) => authenticator?.authenticate({ headers: { host: headerHost, cookie } }),
     send,
@@ -182,20 +198,112 @@ test('unsafe startup options and invalid settings stop the plugin before it regi
     await settings(app.dir, changes);
     await assert.rejects(app.apply(), error);
   }
+  app.injected.length = 0;
   await writeFile(join(app.dir, 'settings.json'), '{"secret":"leaked-secret",');
   await assert.rejects(app.apply(), (error) => /not valid JSON/.test(error.message) && !/leaked/.test(error.message));
+  // Failing before it waits for DSH's connection, so DSH reports the error, still leaves the connection its hosts.
+  assert.ok(app.addresses.length > 0 && app.injected.length === 0);
   app.ctx.webStartup.publicUrl = undefined;
   await settings(app.dir);
-  await assert.rejects(app.apply(), /HTTPS --public-url/);
+  await assert.rejects(app.apply(), /HTTPS public address/);
   assert.deepEqual(app.hooks, {});
 });
 
-test('a profile other than web only keeps token sign-in available', async (t) => {
-  const app = await fakeHost(t, { settings: false });
-  app.ctx.profileContext.name = 'desktop';
+test('a profile other than web or desktop only keeps token sign-in available', async (t) => {
+  const app = await fakeHost(t, { settings: false, profile: 'cli' });
   await app.apply();
   assert.deepEqual(app.hooks, {});
+  assert.deepEqual(app.addresses, [{ trustedHosts: [] }]);
   assert.ok(app.tokenOn());
+});
+
+test('the desktop serves single sign-on only with Web Bridge and leaves loopback traffic to DSH', async (t) => {
+  const alone = await fakeHost(t, { settings: false, profile: 'desktop', bridge: false });
+  await alone.apply();
+  assert.deepEqual(alone.injected, [['dshWebBridge', 'webServer', 'connection', 'connection.authentication']]);
+  assert.deepEqual(alone.hooks, {});
+  assert.deepEqual(alone.addresses, [{ trustedHosts: [] }]);
+  assert.ok(alone.tokenOn());
+
+  const app = await running(t, { settings: false, profile: 'desktop' });
+  const loopback = { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080' };
+  const page = await app.send('/', '', loopback);
+  assert.ok(page.passed);
+  assert.equal(page.headers['cache-control'], undefined);
+  assert.equal(app.hooks['webserver/entry-url'], undefined);
+  const owner = 'native=token';
+  const { config, canDisableToken, address } = await (await app.api(owner, undefined, loopback)).json();
+  assert.equal(canDisableToken, false);
+  assert.equal(config.callback, '');
+  const local = 'http://127.0.0.1:3080/';
+  assert.deepEqual(address, { saved: '', active: local, local });
+  const setup = { ...config, ...sample, enabled: false, disableToken: false, emails: [sample.admin] };
+  const saved = await (await app.api(owner, setup, loopback)).json();
+  const enable = await app.api(owner, { ...saved.config, secret: '', enabled: true }, loopback);
+  assert.equal((await enable.json()).error, 'https');
+});
+
+test('a desktop public address applies after a restart, where DSH trusts its host and serves sign-in on it', async (t) => {
+  const app = await running(t, { profile: 'desktop', settings: { enabled: false, disableToken: false } });
+  const loopback = { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080' };
+  const owner = 'native=token';
+  const move = async (address, extra = loopback) => {
+    const { config } = await (await app.api(owner, undefined, loopback)).json();
+    return app.hooks['/api/dsh-sso-login/address'](
+      new Request('http://127.0.0.1:3080/api/dsh-sso-login/address', {
+        method: 'POST',
+        headers: { cookie: owner, 'content-type': 'application/json', 'x-dsh-sso-login': '1', ...extra },
+        body: JSON.stringify({ revision: config.revision, address }),
+      }),
+    );
+  };
+  for (const address of [
+    'http://dsh.example.org',
+    origin + '/dsh/',
+    origin + '/?a=1',
+    'https://user@dsh.example.org',
+  ]) {
+    assert.equal((await (await move(address)).json()).error, 'address');
+  }
+  assert.equal((await move(origin, { ...loopback, origin: origin })).status, 403);
+  const reply = await (await move(origin)).json();
+  assert.deepEqual(reply.address, {
+    saved: origin + '/',
+    active: 'http://127.0.0.1:3080/',
+    local: 'http://127.0.0.1:3080/',
+  });
+  // Still the old address in this run, so single sign-on cannot start yet.
+  assert.equal(reply.config.callback, '');
+  const file = join(app.dir, 'address.json');
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { address: origin + '/' });
+
+  await app.dispose();
+  const next = await fakeHost(t, { profile: 'desktop', settings: false });
+  process.env.DSH_SSO_DIR = app.dir;
+  await next.apply();
+  assert.deepEqual(next.addresses, [{ trustedHosts: [host] }]);
+  const { config, address } = await (await next.api(owner)).json();
+  assert.equal(address.active, origin + '/');
+  assert.equal(config.callback, origin + '/oauth2/callback');
+  const enabled = await (await next.api(owner, { ...config, secret: '', enabled: true })).json();
+  assert.equal(enabled.config.enabled, true);
+  assert.equal((await next.api(owner, { ...enabled.config, secret: '', disableToken: true })).status, 400);
+  assert.ok(next.tokenOn());
+  // The public host gets single sign-on; loopback still reaches DSH directly.
+  assert.equal((await next.send('/', '', { 'sec-fetch-mode': 'navigate' })).headers.location, '/oauth2/start');
+  assert.ok((await next.send('/', '', loopback)).passed);
+  const admin = await next.login();
+  assert.ok(next.peer(admin));
+  assert.equal(next.peer(admin, '127.0.0.1:3080'), undefined);
+  const locked = await next.hooks['/api/dsh-sso-login/address'](
+    new Request(origin + '/api/dsh-sso-login/address', {
+      method: 'POST',
+      headers: { host, origin, cookie: admin, 'content-type': 'application/json', 'x-dsh-sso-login': '1' },
+      body: JSON.stringify({ revision: enabled.config.revision, address: '' }),
+    }),
+  );
+  assert.equal((await locked.json()).error, 'addressLocked');
 });
 
 test('anonymous visitors are sent to sign-in and only the clean public URL is advertised', async (t) => {
@@ -620,7 +728,6 @@ test('without an HTTPS public URL settings can be saved but single sign-on stays
   const headers = { origin: 'http://' + host };
   assert.equal((await (await app.api(owner, { ...setup, enabled: true }, headers)).json()).error, 'https');
   assert.equal((await app.api(owner, setup, headers)).status, 200);
-  const home = await app.send('/');
-  assert.equal(home.status, 401);
-  assert.match(home.body, /Sign in with a token/);
+  // Without single sign-on, DSH shows its own sign-in page.
+  assert.ok((await app.send('/', '', { 'sec-fetch-mode': 'navigate' })).passed);
 });

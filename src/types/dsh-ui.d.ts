@@ -34,6 +34,7 @@ declare module '@deepseek-ai/dsh-client-ui-primitives/client' {
     side: 'top';
     delayMs: number;
     portal: boolean;
+    disabled?: boolean;
     children: ReactElement;
   }>;
   export function useClipboardCopy(text: string): { copied: boolean; onCopy: () => void };

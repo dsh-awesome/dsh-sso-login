@@ -6,7 +6,7 @@ import { emailLimit, type LoginConfig } from '../shared';
 
 export type Settings = Omit<LoginConfig, 'emails'> & { secret: string; emails: Set<string> };
 
-export function isHttpsUrl(value: unknown): value is string {
+function isHttpsUrl(value: unknown): value is string {
   if (typeof value !== 'string' || !URL.canParse(value)) return false;
   const url = new URL(value);
   return url.protocol === 'https:' && !url.username && !url.password && !/[?#\\\s]/.test(value);
@@ -45,7 +45,7 @@ export function validate(
 ): Settings {
   if (typeof enabled !== 'boolean' || typeof disableToken !== 'boolean' || (!enabled && disableToken))
     throw new Error('dsh-sso-login: at least one login method is required');
-  if (enabled && !https) throw new Error('dsh-sso-login: SSO requires an HTTPS --public-url');
+  if (enabled && !https) throw new Error('dsh-sso-login: SSO requires an HTTPS public address');
   if (!isHttpsUrl(issuer)) throw new Error('dsh-sso-login: invalid HTTPS issuer');
   if (typeof clientId !== 'string' || !/^[a-zA-Z0-9._:@/+~-]{1,512}$/.test(clientId))
     throw new Error('dsh-sso-login: invalid clientId');
@@ -57,27 +57,54 @@ export function validate(
   return { issuer, clientId, secret, emails: addresses, admin: owner, enabled, disableToken };
 }
 
-export async function loadSettings(profileDir: string, https: boolean) {
-  const dir = process.env.DSH_SSO_DIR ?? join(profileDir, 'dsh-sso-login');
+// Checked where the settings load, so a bad DSH_SSO_DIR cannot keep the desktop from providing its services.
+export function settingsDir(profileDir: string) {
+  return process.env.DSH_SSO_DIR ?? join(profileDir, 'dsh-sso-login');
+}
+
+// Write and rename, so the secret never sits in a partial or wider-readable file.
+async function writePrivate(dir: string, file: string, value: object) {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const tmp = file + '.' + randomUUID();
+  try {
+    await writeFile(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    await rename(tmp, file);
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
+}
+
+/** An HTTPS root URL with nothing else in it, as `https://host/`, or undefined. */
+export function publicRoot(value: unknown) {
+  if (!isHttpsUrl(value)) return;
+  const url = new URL(value);
+  if (url.pathname === '/' && !url.search && !url.hash) return url.origin + '/';
+}
+
+// The public address saved on the desktop. A missing or unreadable file means none, because DSH's
+// connection waits for the trusted hosts this file provides.
+export function addressFile(dir: string) {
+  const file = join(dir, 'address.json');
+  return {
+    async read() {
+      if (!isAbsolute(dir)) return '';
+      try {
+        return publicRoot(JSON.parse(await readFile(file, 'utf8'))?.address) ?? '';
+      } catch {
+        return '';
+      }
+    },
+    save: (address: string) => writePrivate(dir, file, { address }),
+  };
+}
+
+export async function loadSettings(dir: string, https: boolean) {
   if (!isAbsolute(dir)) throw new Error('dsh-sso-login: DSH_SSO_DIR must be an absolute path');
   const file = join(dir, 'settings.json');
 
   async function save({ issuer, clientId, secret, admin, enabled, disableToken, emails }: Settings) {
-    const json = JSON.stringify(
-      { issuer, clientId, secret, admin, enabled, disableToken, emails: [...emails] },
-      null,
-      2,
-    );
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    // Write and rename, so the secret never sits in a partial or wider-readable file.
-    const tmp = file + '.' + randomUUID();
-    try {
-      await writeFile(tmp, json + '\n', { mode: 0o600, flag: 'wx' });
-      await rename(tmp, file);
-    } catch (error) {
-      await unlink(tmp).catch(() => {});
-      throw error;
-    }
+    await writePrivate(dir, file, { issuer, clientId, secret, admin, enabled, disableToken, emails: [...emails] });
   }
 
   let raw;

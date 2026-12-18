@@ -2,6 +2,15 @@
 - id: authentication-token
   inject: [dshSsoToken]
 
+# DSH answers only hosts in this list. On the desktop the plugin adds the host of the public address
+# saved in its settings. A patch replaces the whole row config, so the startup hosts are kept here.
+# DSH's settings page evaluates this layer with the row's final inject list, which a profile patch
+# may replace without dshSsoAddress, so a missing service must not throw.
+- id: connection
+  inject: [webStartup, dshSsoAddress]
+  config:
+    trustedHosts: !!js "[...ctx.webStartup.trustedHosts, ...(ctx.dshSsoAddress?.trustedHosts ?? [])]"
+
 # QR sign-in and device pairing grant owner access outside single sign-on and the allow list.
 - id: remote-connection
   disabled: !!js "ctx.get('profileContext')?.name === 'web'"

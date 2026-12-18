@@ -1,53 +1,87 @@
 import { createHash } from 'node:crypto';
-import type { ServerResponse } from 'node:http';
+import type { IncomingHttpHeaders, ServerResponse } from 'node:http';
 
 import { name } from '../shared';
-import { isHttpsUrl, loadSettings } from './config';
-import type { Host } from './context';
+import { addressFile, loadSettings, publicRoot, settingsDir } from './config';
+import type { Host, Root } from './context';
 import { createFlows } from './flows';
-import { createManagement } from './management';
+import { createManagement, type Desktop } from './management';
 import { callback, loginError, logout, start } from './oidc';
 import { language, page } from './pages';
 import { cookie, createSessions, sessionCookie, sessionSeconds, setCookie, track } from './sessions';
 
 export { name };
-export const inject = ['profileContext', 'webStartup', 'webServer', 'connection', 'connection.authentication'];
+// DSH's connection waits for dshSsoAddress, so connection and webServer are injected after it is provided.
+export const inject = ['profileContext', 'webStartup'];
+const ready = ['webServer', 'connection', 'connection.authentication'];
 
 function redirect(res: ServerResponse, location: string) {
   res.writeHead(302, { Location: location });
   res.end();
 }
 
-export async function apply(ctx: Host) {
-  if (ctx.profileContext.name !== 'web') {
+export async function apply(ctx: Root) {
+  const { profileContext: profile, webStartup } = ctx;
+  const dir = settingsDir(profile.dir);
+  if (profile.name === 'desktop') {
+    // The desktop app and DSH's token sign-in stay as they are. Single sign-on serves browsers that
+    // reach Web Bridge through the public address saved here, and only once Web Bridge is installed.
+    const address = addressFile(dir);
+    const saved = await address.read();
+    ctx.provide('dshSsoAddress', { trustedHosts: saved ? [new URL(saved).host] : [] });
+    ctx.provide('dshSsoToken', {});
+    ctx.inject(['dshWebBridge', ...ready], (scope) =>
+      serve(scope, dir, saved || undefined, { saved, save: address.save }),
+    );
+    return;
+  }
+  // DSH's connection waits for this on every profile.
+  ctx.provide('dshSsoAddress', { trustedHosts: [] });
+  if (profile.name !== 'web') {
     ctx.provide('dshSsoToken', {});
     return;
   }
-  const { publicUrl, trustedHosts } = ctx.webStartup;
-  if (publicUrl !== undefined && !isHttpsUrl(publicUrl)) throw new Error('dsh-sso-login: invalid HTTPS --public-url');
-  const advertised = publicUrl !== undefined;
-  const { origin, host, pathname } = new URL(publicUrl ?? 'http://localhost/');
-  if (pathname !== '/' || (advertised && !trustedHosts.includes(host))) {
-    throw new Error('dsh-sso-login: use a root URL and the same authority in --trusted-host');
+  const { publicUrl, trustedHosts } = webStartup;
+  if (publicUrl !== undefined) {
+    const root = publicRoot(publicUrl);
+    if (!root) throw new Error('dsh-sso-login: --public-url must be an HTTPS root URL');
+    if (!trustedHosts.includes(new URL(root).host)) {
+      throw new Error('dsh-sso-login: add the --public-url authority to --trusted-host');
+    }
   }
+  // Checked here as well, so DSH lists a settings error among the entries that failed to start. The
+  // part below loads the file again whenever it restarts, so it never goes back to older settings.
+  await loadSettings(dir, publicUrl !== undefined);
+  ctx.inject(ready, (scope) => serve(scope, dir, publicUrl));
+}
+
+async function serve(ctx: Host, dir: string, publicUrl: string | undefined, desktop?: Desktop) {
   if (ctx.webServer.protocol !== 'https:' && !['127.0.0.1', '::1'].includes(ctx.webServer.host)) {
     throw new Error('dsh-sso-login: bind HTTP to loopback behind an HTTPS reverse proxy or enable TLS');
   }
-  const { initial, save } = await loadSettings(ctx.profileContext.dir, advertised);
+  const advertised = publicUrl !== undefined;
+  const { origin, host } = new URL(publicUrl ?? 'http://localhost/');
+  // On the desktop, requests that do not come through the public address keep DSH's own sign-in.
+  const local = (headers: IncomingHttpHeaders) => !!desktop && (!advertised || headers.host !== host);
+  const { initial, save } = await loadSettings(dir, advertised);
   const flows = createFlows();
   const sessions = createSessions(ctx, host);
-  const state = createManagement(ctx, { origin, advertised, initial, save, sessions, flows });
+  const state = createManagement(ctx, { origin, host, advertised, initial, save, sessions, flows, desktop });
 
   ctx.effect(() => async () => {
     state.active = false;
     flows.clear();
     await sessions.dispose();
   });
-  ctx.on('webserver/entry-url', (_base, entries) => {
-    if (state.provider) entries.push({ label: 'dsh sso', url: origin + '/', open: true });
-  });
+  // DSH Web prints and opens these entries; the desktop app has its own window.
+  if (!desktop) {
+    ctx.on('webserver/entry-url', (_base, entries) => {
+      if (state.provider) entries.push({ label: 'dsh sso', url: origin + '/', open: true });
+    });
+  }
 
   ctx.on('webserver/upgrade', async (req, socket, _head, peer, next) => {
+    if (local(req.headers)) return next();
     const session = sessions.lookup(req.headers);
     if (state.active && !session && state.releaseToken && peer) return next();
     if (
@@ -68,6 +102,7 @@ export async function apply(ctx: Host) {
   ctx.on(
     'webserver/request',
     async (req, res, next) => {
+      if (local(req.headers)) return next();
       res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('Referrer-Policy', 'no-referrer');
       res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -175,7 +210,8 @@ export async function apply(ctx: Host) {
       }
 
       if (!session) {
-        if (home && navigation && !token) return provider ? redirect(res, start) : page(res, lang, 401, 'token');
+        if (home && navigation && !token && provider) return redirect(res, start);
+        // Without single sign-on, DSH's own sign-in page asks for the key.
         if (state.releaseToken) return next();
         return fail(401);
       }

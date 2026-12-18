@@ -1,8 +1,8 @@
 {
   "name": "@dsh-awesome/dsh-sso-login",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "icon": "./icon.png",
-  "description": "Sign in to DSH Web with OpenID Connect and manage access by email.",
+  "description": "Sign in to DSH in the browser with OpenID Connect and manage access by email.",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",

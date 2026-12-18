@@ -4,17 +4,18 @@
 
 ## 本插件
 
-通过 OpenID Connect 登录 DSH Web，按邮箱管理访问权限。只用于 DSH Web。这是安全相关的插件，下面的约束优先于便利。
+通过 OpenID Connect 在浏览器中登录 DSH，按邮箱管理访问权限。用于 DSH Web，以及装有网页桥接的桌面端。这是安全相关的插件，下面的约束优先于便利。
 
 - **包名**：`@dsh-awesome/dsh-sso-login`。
-- **slot 与宿主钩子**：`settings.section` 与 `settings.section.icon`（“设置 → 单点登录”，`order` 为 25，占用 Web profile 下被停用的远程连接分区的位置）；`webserver/request`（`prepend`）、`webserver/upgrade`、`webserver/entry-url`。
-- **路由**：`/api/dsh-sso-login/settings`，修改设置必须带 `X-DSH-SSO-Login: 1`，且请求者是令牌用户或管理员。
+- **slot 与宿主钩子**：`settings.section` 与 `settings.section.icon`（“设置 → 单点登录”，`order` 为 25，占用 Web profile 下被停用的远程连接分区的位置）。只在浏览器中注册，注册前不带 `X-DSH-SSO-Login` 头 `GET` 设置路由，返回 404（插件没有运行）时不注册；宿主对 `HEAD` 一律返回 404，不能用来探测。服务端钩子为 `webserver/request`（`prepend`）、`webserver/upgrade`，Web profile 下还有 `webserver/entry-url`。
+- **路由**：`/api/dsh-sso-login/settings`，桌面端另有只接受 `POST` 的 `/api/dsh-sso-login/address`。修改必须带 `X-DSH-SSO-Login: 1`，且请求者是令牌用户或管理员。
 - **登录路径是对外约定**：`/oauth2/start`、`/oauth2/callback`、`/oauth2/sign_out` 已登记在用户的身份服务中，不能改名。
-- **宿主配置补丁**：`cordis.patch.yml` 向 `authentication-token` 注入 `dshSsoToken`，并在 Web profile 下停用 `remote-connection`。`examples/sso-only.patch.yml` 是给用户的可选防护补丁，与 README 保持一致。改动补丁要说明对未加载插件时的影响。
+- **宿主配置补丁**：`cordis.patch.yml` 向 `authentication-token` 注入 `dshSsoToken`；向 `connection` 注入 `dshSsoAddress`，把桌面端公开地址的主机加进 `trustedHosts`（服务缺失时按空列表处理，宿主的设置页会在 profile 覆盖注入列表后重新求值这一层）；在 Web profile 下停用 `remote-connection`。因为 `connection` 等待 `dshSsoAddress`，插件顶层只注入 `profileContext` 和 `webStartup`，提供服务后再用 `ctx.inject` 等 `webServer` 和 `connection`。插件启动失败会撤下它提供的服务，DSH 随之拒绝启动：Web profile 在等待连接前校验 `settings.json`，让原因出现在启动输出里；桌面端在可能出错的步骤之前提供服务，`address.json` 读不了时当作没有保存。`examples/sso-only.patch.yml` 是给用户的可选防护补丁，与 README 保持一致。改动补丁要说明对未加载插件时的影响。
+- **桌面端**：只在网页桥接提供 `dshWebBridge` 时运行。公开地址保存在 `address.json`，必须是不带路径的 HTTPS 地址；没保存时使用网页桥接的地址，不能开启单点登录。改动在重启 DSH 后生效，开启单点登录期间不能修改。只有 Host 等于公开地址的请求经过本插件，回环地址和桌面窗口仍用 DSH 自己的登录。令牌登录始终保留，不提供“停用令牌登录”。
 - **会话和 Cookie**：会话 Cookie 使用 `__Host-` 前缀、`Secure`、`HttpOnly` 和 `SameSite=Strict`；会话 8 小时过期，重启 DSH 后失效。改动这些属性前先说明安全影响。
 - **秘密数据**：客户端密钥、令牌、授权码、回调参数和会话标识不写日志，不出现在错误信息和界面中。`settings.json` 以 `0600` 原子写入。
 - **登录流程的测试**：改动登录、会话、授权名单或设置接口时，在 `test/login.test.mjs` 补上相应断言，并运行 `npm run test:dsh`（用真实的 DSH CLI）和 `npm run test:browser`（用 Chrome 和 Playwright Core）。这两个脚本是本插件额外的测试入口，需要的环境见 README 的“开发”一节。
-- **配置文件**：设置只保存在 `settings.json`，位于 Web profile 下的 `dsh-sso-login` 目录，可用 `DSH_SSO_DIR` 指定绝对路径。文件必须包含管理员邮箱，且管理员在授权名单内，否则插件拒绝启动。
+- **配置文件**：设置保存在 `settings.json`，桌面端的公开地址保存在 `address.json`，都位于 profile 下的 `dsh-sso-login` 目录，可用 `DSH_SSO_DIR` 指定绝对路径。文件必须包含管理员邮箱，且管理员在授权名单内，否则插件拒绝启动。
 - **捆绑依赖**：`openid-client`（连同 `oauth4webapi`、`jose`），许可证由构建脚本汇总进 `dist/THIRD-PARTY-NOTICES.txt`。
 - **服务端登录页**：`src/server/pages.ts`、`login.css`、`login-locales.ts` 渲染未登录时的页面。这些页面不加载宿主 CSS 和客户端代码，所以文案单独放在 `login-locales.ts`（遵循同样的文案规则），样式只能写死颜色，用 `light-dark()` 适配深色模式，字号、圆角和颜色取宿主的对应值。`src/types/styles.d.ts` 声明以文本导入的 CSS。
 - **额外的脚本和文件**：`test:dsh`、`test:browser` 两个脚本见上；`files` 多出 `examples`，用来分发防护补丁示例。`test/harness.mjs`、`provider.mjs`、`mock-fetch.mjs` 是测试共用的辅助模块，由测试文件导入。

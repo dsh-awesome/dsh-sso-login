@@ -1,16 +1,16 @@
 # 单点登录
 
-通过 OpenID Connect 登录 DSH Web，按邮箱管理访问权限。
+通过 OpenID Connect 在浏览器中登录 DSH，按邮箱管理访问权限。
 
 ## 安装
 
-在 DSH Web 的“插件 → 添加插件”中输入 `@dsh-awesome/dsh-sso-login`。也可以用运行 DSH Web 的账号执行以下命令，保持 `DSH_HOME` 一致。
+在 DSH 的“插件 → 添加插件”中输入 `@dsh-awesome/dsh-sso-login`。也可以用运行 DSH Web 的账号执行以下命令，保持 `DSH_HOME` 一致。桌面端的用法见“在桌面端使用”。
 
 ```sh
 dsh plugin --profile web add @dsh-awesome/dsh-sso-login
 ```
 
-支持 DSH Web 0.3.0-rc.2 和 0.3.0-rc.3。建议使用专用的非 root 账号运行 DSH，所有获准登录的用户都能以该账号的权限操作文件和执行命令。
+支持 DSH 0.3.0-rc.2 和 0.3.0-rc.3。建议使用专用的非 root 账号运行 DSH，所有获准登录的用户都能以该账号的权限操作文件和执行命令。
 
 单点登录需要 HTTPS。HTTP 仅允许监听 `127.0.0.1` 或 `::1`，由反向代理提供 HTTPS。也可以用 `--tls-cert` 和 `--tls-key` 直接启用。
 
@@ -27,7 +27,7 @@ dsh.example.org {
 }
 ```
 
-插件会关闭 Web 端的二维码登录和设备配对。若同时使用“网页桥接”，请确认其 Web 端无需设备配对即可运行。
+在 DSH Web 上，插件会关闭二维码登录和设备配对。
 
 ## 使用
 
@@ -42,9 +42,20 @@ dsh.example.org {
 
 所有获准登录的用户都拥有实例所有者权限，共享工作区和会话。请只添加你信任的用户。
 
+## 在桌面端使用
+
+桌面端需要同时安装“网页桥接”，单点登录只用于通过公开地址打开的浏览器。桌面窗口和本机地址仍用原来的登录方式，令牌登录始终保留。
+
+1. 配置反向代理，用 HTTPS 域名转发到网页桥接的端口（见“设置 → 网页桥接”），要求同上。
+2. 点击侧边栏底部的地球图标，在浏览器中打开 DSH，进入“设置 → 单点登录”。
+3. 在“公开地址”中点击“编辑”，填写域名，如 `https://dsh.example.org`，保存后重启 DSH。
+4. 按“使用”一节的步骤配置身份服务并开启单点登录。
+
+开启单点登录期间不能修改公开地址。清空公开地址后使用网页桥接的地址，单点登录不可用。
+
 ## 恢复访问与卸载
 
-配置保存在 Web profile 下的 `dsh-sso-login/settings.json`，包含 Client Secret，权限为 `0600`。设置 `DSH_SSO_DIR` 可改用其他绝对路径。界面保存立即生效，手动修改文件后需重启。
+配置保存在 profile 下的 `dsh-sso-login/settings.json`，包含 Client Secret，权限为 `0600`。设置 `DSH_SSO_DIR` 可改用其他绝对路径。界面保存立即生效，手动修改文件后需重启。文件内容有误时 DSH 不会启动，并在启动输出中说明原因。
 
 - **恢复令牌登录** 在“登录方式”中关闭“停用令牌登录”。无法登录时，先关闭公网入口并停止 Web，将 `settings.json` 中的 `disableToken` 改为 `false`，重启后使用新的启动链接。
 - **强制单点登录** 如需在插件未加载时也关闭令牌登录，先验证单点登录，再给 `dsh web` 添加 `--patch /absolute/path/sso-only.patch.yml`，内容见[示例文件](../examples/sso-only.patch.yml)。恢复令牌登录前需去掉该参数并重启。

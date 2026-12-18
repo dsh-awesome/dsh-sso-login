@@ -55,6 +55,10 @@
     font: var(--dsw-font-xs-13);
   }
 
+  & .dsh-sso-login-tip {
+    display: inline-flex;
+  }
+
   & .dsh-sso-login-icon {
     flex: none;
     width: 28px;

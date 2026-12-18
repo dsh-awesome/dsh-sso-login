@@ -73,6 +73,7 @@ export function harness(root, { host, origin, issuer, settings }) {
     install,
     launch,
     stop,
+    logs: () => logs,
     report: () => console.error(logs.replace(/token=\S+/g, 'token=REDACTED').slice(0, 3600)),
   };
 }

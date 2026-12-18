@@ -5,18 +5,20 @@ import type { LoginConfig, SaveRequest } from '../../shared';
 import { text } from '../locale';
 import { Notice } from './Notice';
 
-export type Editor = 'provider' | 'add' | { remove: string };
+export type Editor = 'provider' | 'add' | 'address' | { remove: string };
 
 interface Props {
   config: LoginConfig;
   editor: Editor;
   saving: boolean;
   notice: React.ReactNode;
+  address?: string;
   save: (changes: Partial<SaveRequest>) => void;
+  move: (address: string) => void;
   onCancel: () => void;
 }
 
-export function SettingsDialog({ config, editor, saving, notice, save, onCancel }: Props) {
+export function SettingsDialog({ config, editor, saving, notice, address = '', save, move, onCancel }: Props) {
   const formId = React.useId();
   const [draft, setDraft] = React.useState({
     issuer: config.issuer,
@@ -24,6 +26,7 @@ export function SettingsDialog({ config, editor, saving, notice, save, onCancel 
     secret: '',
     admin: config.admin,
     email: '',
+    address,
   });
   const issuer = draft.issuer.trim();
   const clientId = draft.clientId.trim();
@@ -39,9 +42,9 @@ export function SettingsDialog({ config, editor, saving, notice, save, onCancel 
         <Input
           name={name}
           type={type}
-          data-modal-autofocus={name === 'issuer' || name === 'email' ? '' : undefined}
+          data-modal-autofocus={['issuer', 'email', 'address'].includes(name) ? '' : undefined}
           disabled={saving}
-          required
+          required={name !== 'address'}
           value={draft[name]}
           autoComplete={name === 'secret' ? 'new-password' : 'off'}
           placeholder={placeholder}
@@ -55,6 +58,7 @@ export function SettingsDialog({ config, editor, saving, notice, save, onCancel 
   let action: string;
   let fields: React.ReactNode;
   let changes: Partial<SaveRequest> | undefined;
+  let next: string | undefined;
 
   if (editor === 'provider') {
     title = first ? text.provider.setupTitle : text.provider.editTitle;
@@ -73,6 +77,16 @@ export function SettingsDialog({ config, editor, saving, notice, save, onCancel 
           'password',
         )}
         {first && field('admin', text.provider.adminEmail, 'admin@example.com', 'email')}
+      </>
+    );
+  } else if (editor === 'address') {
+    title = text.address.editTitle;
+    action = text.common.save;
+    if (draft.address.trim() !== address) next = draft.address.trim();
+    fields = (
+      <>
+        <p>{text.address.description}</p>
+        {field('address', text.address.url, 'https://dsh.example.com', 'url')}
       </>
     );
   } else if (editor === 'add') {
@@ -96,7 +110,8 @@ export function SettingsDialog({ config, editor, saving, notice, save, onCancel 
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (changes) save(changes);
+    if (next !== undefined) move(next);
+    else if (changes) save(changes);
   }
 
   return (
@@ -125,7 +140,7 @@ export function SettingsDialog({ config, editor, saving, notice, save, onCancel 
             type="submit"
             variant="primary"
             className={removing ? 'dsh-sso-login-danger' : undefined}
-            disabled={saving || !changes}
+            disabled={saving || (!changes && next === undefined)}
           >
             {action}
           </Button>

@@ -11,13 +11,14 @@ import {
   useClipboardCopy,
 } from '@deepseek-ai/dsh-client-ui-primitives/client';
 
-import { emailLimit, type LoginConfig, type SaveRequest } from '../../shared';
+import { emailLimit, type Address, type LoginConfig, type SaveRequest } from '../../shared';
 import { text } from '../locale';
 import type { Editor } from './SettingsDialog';
 
 interface Props {
   config: LoginConfig & { callback: string };
   canDisableToken: boolean;
+  address?: Address;
   saving: boolean;
   save: (changes: Partial<SaveRequest>) => void;
   onOpen: (editor: Editor) => void;
@@ -33,9 +34,13 @@ function iconButton(label: string, icon: React.ReactNode, props: React.Component
   );
 }
 
-export function Administration({ config, canDisableToken, saving, save, onOpen }: Props) {
+export function Administration({ config, canDisableToken, address, saving, save, onOpen }: Props) {
   const { callback, issuer, clientId, admin, emails, enabled, disableToken } = config;
   const { copied, onCopy } = useClipboardCopy(callback);
+  const missing = address ? text.address.missing : text.errors.https;
+  const shown = address && (address.saved || address.local);
+  const hint =
+    address && !enabled && (shown !== address.active ? text.address.restart : !address.saved && text.address.local);
 
   function method(key: 'enabled' | 'disableToken', locked: boolean, hint?: string) {
     const label = key === 'enabled' ? text.methods.enable : text.methods.disableToken;
@@ -57,6 +62,33 @@ export function Administration({ config, canDisableToken, saving, save, onOpen }
 
   return (
     <>
+      {address && (
+        <section>
+          <header className="row">
+            <h3>{text.address.title}</h3>
+            {/* Some browsers send no pointer events to a disabled button, so the tooltip anchors on a wrapper. */}
+            <Tooltip label={text.address.locked} side="top" delayMs={300} portal disabled={!enabled}>
+              <span className="dsh-sso-login-tip">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  aria-label={text.address.editTitle}
+                  aria-description={enabled ? text.address.locked : undefined}
+                  disabled={saving || enabled}
+                  onClick={() => onOpen('address')}
+                >
+                  {text.common.edit}
+                </Button>
+              </span>
+            </Tooltip>
+          </header>
+          <dl className="card">
+            <dt>{text.address.url}</dt>
+            <dd>{shown}</dd>
+          </dl>
+          {hint && <p>{hint}</p>}
+        </section>
+      )}
       <section>
         <header className="row">
           <h3>{text.provider.title}</h3>
@@ -66,7 +98,7 @@ export function Administration({ config, canDisableToken, saving, save, onOpen }
             disabled={saving}
             onClick={() => onOpen('provider')}
           >
-            {admin ? text.provider.edit : text.provider.configure}
+            {admin ? text.common.edit : text.provider.configure}
           </Button>
         </header>
         <dl className="card">
@@ -81,7 +113,7 @@ export function Administration({ config, canDisableToken, saving, save, onOpen }
               )}
             </dd>
           ) : (
-            <dd className="missing">{text.errors.https}</dd>
+            <dd className="missing">{missing}</dd>
           )}
           {admin && (
             <>
@@ -99,17 +131,18 @@ export function Administration({ config, canDisableToken, saving, save, onOpen }
           {method(
             'enabled',
             !admin || !callback || disableToken,
-            !admin ? text.methods.setup : callback ? undefined : text.errors.https,
+            !admin ? text.methods.setup : callback ? undefined : missing,
           )}
-          {method(
-            'disableToken',
-            !enabled || !canDisableToken,
-            !enabled || disableToken
-              ? undefined
-              : canDisableToken
-                ? text.methods.disconnect
-                : text.errors.loginRequired,
-          )}
+          {!address &&
+            method(
+              'disableToken',
+              !enabled || !canDisableToken,
+              !enabled || disableToken
+                ? undefined
+                : canDisableToken
+                  ? text.methods.disconnect
+                  : text.errors.loginRequired,
+            )}
         </div>
       </section>
       {admin && (

@@ -81,15 +81,13 @@ try {
   assert.equal((await send('/api/test', session)).status, 401);
   assert.equal((await websocket(session)).status, 401);
 
-  // A plugin that fails to start leaves no way in: token sign-in needs the plugin's dshSsoToken.
+  // A plugin that fails to start stops DSH Web, because its connection waits for the plugin's dshSsoAddress.
   await server.stop();
   await provider.settings(root, { secret: '' });
   port = await freePort();
   await server.launch(port, [], 'invalid secret');
-  assert.equal((await send('/')).status, 401);
-  assert.equal((await send('/?login=qr')).status, 401);
-  assert.equal((await send('/api/test', session)).status, 401);
-  assert.equal((await websocket(session)).status, 401);
+  assert.match(server.logs(), /startup failed/);
+  await assert.rejects(send('/'), { code: 'ECONNREFUSED' });
   console.log('DSH Web OK: offline install, OIDC, HTML, API, WebSocket, logout, missing secret');
 } catch (error) {
   server.report();

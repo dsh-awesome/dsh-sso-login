@@ -7,7 +7,7 @@ import { logout } from './oidc';
 
 const hash = createHash('sha256').update(css).digest('base64');
 const policy = `default-src 'none'; style-src 'sha256-${hash}'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
-// The button on each page. The token page has none: the sign-in link is printed in the terminal.
+// The button on each page.
 const actions = {
   confirm: 'confirmAction',
   signedOut: 'signIn',
@@ -22,7 +22,7 @@ const actions = {
   oldLink: 'home',
 } as const;
 
-export type Language = keyof typeof loginLocales;
+type Language = keyof typeof loginLocales;
 
 export function language(accept = '', preference?: string | null): Language {
   if (preference === 'zh' || preference === 'en') return preference;
@@ -30,15 +30,13 @@ export function language(accept = '', preference?: string | null): Language {
 }
 
 // Only trusted translations and fixed paths are rendered. The anonymous page has no client boot data.
-export function page(res: ServerResponse, lang: Language, status: number, view: 'token' | keyof typeof actions) {
+export function page(res: ServerResponse, lang: Language, status: number, view: keyof typeof actions) {
   const t = loginLocales[lang];
   const [title, description] = t[view];
   const controls =
-    view === 'token'
-      ? ''
-      : view === 'confirm'
-        ? `<form method="post" action="${logout}?lang=${lang}"><button type="submit">${t[actions.confirm]}</button></form><a href="/">${t.cancel}</a>`
-        : `<a class="primary" href="/">${t[actions[view]]}</a>`;
+    view === 'confirm'
+      ? `<form method="post" action="${logout}?lang=${lang}"><button type="submit">${t[actions.confirm]}</button></form><a href="/">${t.cancel}</a>`
+      : `<a class="primary" href="/">${t[actions[view]]}</a>`;
   // Break the cross-site redirect chain before requesting the app with the Strict cookie.
   const refresh = view === 'signedIn' ? '<meta http-equiv="refresh" content="0;url=/">' : '';
   // no-referrer would suppress the Origin required by our same-origin POST check.

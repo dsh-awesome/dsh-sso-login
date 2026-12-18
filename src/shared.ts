@@ -1,5 +1,6 @@
 export const name = 'dsh-sso-login';
 export const settingsPath = '/api/dsh-sso-login/settings';
+export const addressPath = '/api/dsh-sso-login/address';
 export const emailLimit = 100;
 
 export interface LoginConfig {
@@ -11,8 +12,16 @@ export interface LoginConfig {
   disableToken: boolean;
 }
 
+/** The public address on the desktop. Without one, DSH is reached at the Web Bridge address, without single sign-on. */
+export interface Address {
+  saved: string;
+  // The address this run serves; a different saved one applies after DSH restarts.
+  active: string;
+  local: string;
+}
+
 export type Access =
-  | { config: LoginConfig & { revision: string; callback: string }; canDisableToken: boolean }
+  | { config: LoginConfig & { revision: string; callback: string }; canDisableToken: boolean; address?: Address }
   | { notice: 'adminOnly' };
 
 export type SaveRequest = LoginConfig & { revision: string; secret: string };
@@ -27,4 +36,6 @@ export type SaveError =
   | 'forbidden'
   | 'network'
   | 'loginRequired'
-  | 'https';
+  | 'https'
+  | 'address'
+  | 'addressLocked';

@@ -1,5 +1,4 @@
 const en = {
-  token: ['Sign in with a token', 'Open the sign-in link printed when DSH started.'],
   confirm: [
     'Sign out of DSH?',
     'This will disconnect all DSH tabs in this browser. You’ll stay signed in to your identity provider.',
@@ -23,7 +22,6 @@ const en = {
 };
 
 const zh: typeof en = {
-  token: ['使用令牌登录', '请打开 DSH 启动时显示的登录链接。'],
   confirm: ['退出 DSH？', '当前浏览器中的 DSH 标签页将断开连接，身份服务仍保持登录。'],
   signedOut: ['已退出 DSH', '再次打开 DSH 时，身份服务可能会自动登录。'],
   signedIn: ['登录成功', '正在打开 DSH 工作区…'],

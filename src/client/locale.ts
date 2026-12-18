@@ -17,9 +17,22 @@ const zh = {
     saved: '已保存',
     copied: '已复制',
     retry: '重试',
+    edit: '编辑',
   },
 
   adminOnly: '仅管理员可修改单点登录设置',
+
+  address: {
+    title: '公开地址',
+    url: '地址',
+    editTitle: '设置公开地址',
+    description:
+      '通过 HTTPS 反向代理访问 DSH 时，填写在浏览器中打开的地址。留空则使用网页桥接的地址。修改后需要重启 DSH。',
+    local: '正在使用网页桥接的地址，单点登录需要 HTTPS 公开地址',
+    restart: '重启 DSH 后生效',
+    locked: '停用单点登录后才能修改',
+    missing: '请先设置 HTTPS 公开地址并重启 DSH',
+  },
 
   provider: {
     title: '身份服务',
@@ -30,7 +43,6 @@ const zh = {
     copy: '复制回调地址',
     configure: '配置',
     setupTitle: '配置身份服务',
-    edit: '编辑',
     editTitle: '编辑身份服务',
     adminEmail: '管理员邮箱',
     enterSecret: '输入 Client Secret',
@@ -70,6 +82,8 @@ const zh = {
     forbidden: '无权修改设置，请重新登录',
     write: '保存失败，请检查配置目录的写入权限',
     network: '无法连接 DSH，请重试',
+    address: '请输入不带路径的 HTTPS 地址，例如 https://dsh.example.com',
+    addressLocked: '停用单点登录后才能修改公开地址',
   } satisfies Record<SaveError, string>,
 };
 
@@ -85,9 +99,22 @@ const en: typeof zh = {
     saved: 'Saved',
     copied: 'Copied',
     retry: 'Retry',
+    edit: 'Edit',
   },
 
   adminOnly: 'Only administrators can change single sign-on settings.',
+
+  address: {
+    title: 'Public address',
+    url: 'Address',
+    editTitle: 'Set public address',
+    description:
+      'If you reach DSH through an HTTPS reverse proxy, enter the address you open in the browser. Leave it empty to use the Web Bridge address. Restart DSH after changing it.',
+    local: 'Using the Web Bridge address. Single sign-on needs an HTTPS public address.',
+    restart: 'Restart DSH to apply the change.',
+    locked: 'Turn off single sign-on to change it',
+    missing: 'Set an HTTPS public address and restart DSH first.',
+  },
 
   provider: {
     title: 'Identity provider',
@@ -98,7 +125,6 @@ const en: typeof zh = {
     copy: 'Copy callback URL',
     configure: 'Configure',
     setupTitle: 'Set up identity provider',
-    edit: 'Edit',
     editTitle: 'Edit identity provider',
     adminEmail: 'Administrator email',
     enterSecret: 'Enter the Client Secret',
@@ -138,6 +164,8 @@ const en: typeof zh = {
     forbidden: 'You cannot change these settings. Sign in again.',
     write: 'Could not save. Check the configuration directory permissions.',
     network: 'Could not reach DSH. Try again.',
+    address: 'Enter an HTTPS address without a path, for example https://dsh.example.com.',
+    addressLocked: 'Turn off single sign-on before changing the public address.',
   },
 };
 

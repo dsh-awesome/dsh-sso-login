@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Single Sign-On",
-    "description": "Sign in to DSH Web with OpenID Connect and manage access by email."
+    "description": "Sign in to DSH in the browser with OpenID Connect and manage access by email."
   }
 }
