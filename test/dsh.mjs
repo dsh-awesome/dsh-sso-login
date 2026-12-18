@@ -14,7 +14,7 @@ const server = harness(root, provider);
 let port;
 
 // Talks to DSH directly as if through the HTTPS proxy for `provider.host`.
-function send(path, cookie = '', method = 'GET', headers = {}) {
+function send(path, cookie = '', method = 'GET', headers = {}, data) {
   return new Promise((accept, reject) => {
     const req = request(
       {
@@ -33,7 +33,7 @@ function send(path, cookie = '', method = 'GET', headers = {}) {
     );
     req.on('error', reject).on('upgrade', (res, socket) => accept({ status: res.statusCode, socket }));
     req.setTimeout(5000, () => req.destroy(new Error('HTTP request timed out')));
-    req.end();
+    req.end(data);
   });
 }
 
@@ -72,6 +72,22 @@ try {
   assert.equal(home.status, 200);
   assert.match(home.body, /__DSH_BOOT__/);
   assert.equal((await send('/api/test', session)).status, 404);
+  const tools = await send(
+    '/api/dsh-sso-login/mcp',
+    session,
+    'POST',
+    {
+      Origin: provider.origin,
+      'Content-Type': 'application/json',
+      'X-DSH-SSO-Login': '1',
+    },
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  );
+  assert.equal(tools.status, 200);
+  assert.deepEqual(
+    JSON.parse(tools.body).result.tools.map((tool) => tool.name),
+    ['sso_login'],
+  );
   const ws = await websocket(session);
   assert.equal(ws.status, 101);
   ws.socket.resume();

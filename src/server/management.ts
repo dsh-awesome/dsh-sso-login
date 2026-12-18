@@ -4,6 +4,7 @@ import { addressPath, settingsPath, type Access, type SaveError } from '../share
 import { publicRoot, validate, type Settings } from './config';
 import type { Host } from './context';
 import type { createFlows } from './flows';
+import { registerLogin } from './tools';
 import { callback, createProvider } from './oidc';
 import type { createSessions, Session } from './sessions';
 
@@ -70,13 +71,19 @@ export function createManagement(
   // One change at a time: provider discovery and the file write both wait between the checks and the swap.
   async function commit(input: Record<string, unknown>, actor?: Session): Promise<SaveError | undefined> {
     if (writing || !state.active) return 'conflict';
+    // Never send a previously stored secret to a different provider or client.
+    const { issuer, clientId, secret } = input;
+    if (!secret && (!current || issuer !== current.issuer || clientId !== current.clientId)) return 'secret';
     if (input.enabled && !current?.enabled && !https) return 'https';
     if (input.disableToken && (desktop || !actor || !input.enabled || !current?.enabled)) return 'loginRequired';
     writing = true;
     try {
       let settings: Settings;
       try {
-        settings = validate(input, advertised);
+        settings = validate(
+          { ...input, secret: secret || current?.secret, admin: current?.admin ?? input.admin },
+          advertised,
+        );
       } catch {
         return 'invalid';
       }
@@ -140,16 +147,23 @@ export function createManagement(
   }
 
   // A signed-in administrator, or DSH's own sign-in while token sign-in is on.
-  async function admit(request: Request) {
+  function authorize(request: Request) {
     const session = sessions.lookup(request.headers);
     const token = !session && state.releaseToken && ctx.connection.authentication.authenticate(request).peer;
     if (!state.active || (!token && !session) || request.headers.get('x-dsh-sso-login') !== '1')
       return failure('forbidden');
-    if (request.method === 'GET') return { session };
+
     const authority = request.headers.get('host');
     const source = advertised && authority === host ? origin : protocol + '//' + authority;
-    if (request.headers.get('origin') !== source || (session && session.email !== current?.admin))
-      return failure('forbidden');
+    return { session, source, admin: !session || session.email === current?.admin };
+  }
+
+  async function admit(request: Request) {
+    const auth = authorize(request);
+    if (auth instanceof Response) return auth;
+    const { session, source, admin } = auth;
+    if (request.method === 'GET') return { session, admin };
+    if (request.headers.get('origin') !== source || !admin) return failure('forbidden');
     if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') return failure('invalid', 415);
     const raw = await request.text();
     if (raw.length > 65536) return failure('invalid', 413);
@@ -160,7 +174,7 @@ export function createManagement(
       return failure('invalid');
     }
     if (body?.revision !== revision) return failure('conflict');
-    return { session, body: body as Record<string, unknown> };
+    return { session, admin, body: body as Record<string, unknown> };
   }
 
   ctx.connection.fetch.register({
@@ -172,14 +186,7 @@ export function createManagement(
       if (admitted instanceof Response) return admitted;
       const { session, body } = admitted;
       if (!body) return Response.json(access(session), { headers: noStore });
-      const { issuer, clientId, secret, emails, enabled, disableToken } = body;
-      // A new issuer or client must come with its own secret, so the stored one is not sent elsewhere.
-      if (!secret && (!current || issuer !== current.issuer || clientId !== current.clientId)) return failure('secret');
-      const admin = current?.admin ?? body.admin;
-      const error = await commit(
-        { issuer, clientId, secret: secret || current?.secret, admin, enabled, disableToken, emails },
-        session,
-      );
+      const error = await commit(body, session);
       return error ? failure(error) : Response.json(access(session), { headers: noStore });
     },
   });
@@ -198,5 +205,12 @@ export function createManagement(
     });
   }
 
+  registerLogin(ctx, {
+    authorize,
+    admit,
+    access,
+    move,
+    update: (input, actor) => commit({ ...input, disableToken: current?.disableToken ?? false }, actor),
+  });
   return state;
 }

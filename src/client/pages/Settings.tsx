@@ -5,13 +5,16 @@ import { addressPath, settingsPath, type Access, type SaveError, type SaveReques
 import { Administration } from '../components/Administration';
 import { Notice } from '../components/Notice';
 import { SettingsDialog, type Editor } from '../components/SettingsDialog';
+import { WebBridge } from '../components/WebBridge';
+import type { PluginManager } from '../context';
 import { text } from '../locale';
 
 // Longer than the server's 10 s OpenID discovery timeout.
 const requestTimeout = 30_000;
 
-export function Settings() {
+export function Settings({ manager }: { manager?: PluginManager }) {
   const lifetime = React.useRef<AbortController>(undefined);
+  const [needsBridge, setNeedsBridge] = React.useState(false);
   const [access, setAccess] = React.useState<Access>();
   const [error, setError] = React.useState<SaveError>();
   const [saved, setSaved] = React.useState(false);
@@ -37,6 +40,7 @@ export function Settings() {
 
   async function update(body?: SaveRequest | { revision: string; address: string }, path = settingsPath) {
     const signal = AbortSignal.any([lifetime.current!.signal, AbortSignal.timeout(requestTimeout)]);
+    setNeedsBridge(false);
     setError(undefined);
     setSaved(false);
     setSaving(true);
@@ -52,6 +56,12 @@ export function Settings() {
       const data = await response.json().catch(() => undefined);
       if (lifetime.current!.signal.aborted) return;
       if (!response.ok) {
+        // The desktop host registers these routes only while Web Bridge is running.
+        if (!body && manager && response.status === 404) {
+          setAccess(undefined);
+          setNeedsBridge(true);
+          return;
+        }
         const code = data?.error ?? (response.status === 401 || response.status === 403 ? 'forbidden' : 'network');
         setError(Object.hasOwn(text.errors, code) ? code : 'network');
         return;
@@ -91,7 +101,8 @@ export function Settings() {
       <h2>{text.title}</h2>
       {saved && <Toast text={text.common.saved} tone="success" onDone={() => setSaved(false)} />}
       {!editor && message && <Notice block message={message} action={action} />}
-      {!access && !error && (
+      {needsBridge && manager && <WebBridge manager={manager} reload={() => void update()} />}
+      {!access && !error && !needsBridge && (
         <div className="dsh-sso-login-loading" role="status" aria-label={text.common.loading}>
           <StateDot state="ongoing" />
         </div>

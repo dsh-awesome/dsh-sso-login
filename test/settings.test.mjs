@@ -65,9 +65,7 @@ function createReact() {
   };
 }
 
-// `probe` is the status of the request without the plugin header that decides whether the section is registered.
-async function load({ desktop = false, lang = 'zh', probe = 200, fetch = async () => Response.json({}) } = {}) {
-  const probes = [];
+async function load({ desktop = false, lang = 'zh', manager, fetch = async () => Response.json({}) } = {}) {
   const { react, render } = createReact();
   // Host components render as elements named after them.
   const primitives = new Proxy(
@@ -84,10 +82,7 @@ async function load({ desktop = false, lang = 'zh', probe = 200, fetch = async (
   vm.runInNewContext(code, {
     window,
     document: { documentElement: { lang }, baseURI },
-    fetch: (url, init) =>
-      !init.headers
-        ? (probes.push({ url: String(url), ...init }), Promise.resolve(new Response(null, { status: probe })))
-        : fetch(url, init),
+    fetch,
     URL,
     AbortController,
     AbortSignal,
@@ -96,6 +91,7 @@ async function load({ desktop = false, lang = 'zh', probe = 200, fetch = async (
   const listeners = new Set();
   const registered = [];
   const ctx = {
+    remote: { pluginManager: manager },
     slots: { inject: (_, register) => register(), register: (options, view) => registered.push({ options, view }) },
     locale: {
       getSnapshot: () => ({ active }),
@@ -105,7 +101,7 @@ async function load({ desktop = false, lang = 'zh', probe = 200, fetch = async (
   plugin.apply(ctx);
   await flush();
   return {
-    probes,
+    inject: Array.from(plugin.inject),
     registered,
     setLanguage(next) {
       active = next;
@@ -145,13 +141,20 @@ function api(...replies) {
   return { requests, fetch };
 }
 
-test('the section is registered in the browser where the settings route answers, beside remote connection', async () => {
-  const window = await load({ desktop: true });
-  assert.deepEqual([window.registered, window.probes], [[], []]);
-  assert.deepEqual((await load({ probe: 404 })).registered, []);
-  const client = await load({ probe: 403 });
-  assert.equal(client.probes[0].url, baseURI + 'api/dsh-sso-login/settings');
-  assert.equal(client.probes[0].redirect, 'error');
+test('the section is registered on both platforms before settings are requested', async () => {
+  const { requests, fetch } = api();
+  const desktop = await load({ desktop: true, fetch });
+  assert.deepEqual(
+    desktop.registered
+      .filter(({ options }) => options.name.startsWith('settings.'))
+      .map(({ options }) => options.order),
+    [27, 27],
+  );
+  assert.deepEqual({ ...desktop.registered[2].options }, { name: 'tool.call.toolview', key: 'sso_login' });
+  assert.ok(desktop.inject.includes('remote.pluginManager'));
+  const client = await load({ fetch });
+  assert.ok(!client.inject.includes('remote.pluginManager'));
+  assert.deepEqual(requests, []);
   const [section, icon] = client.registered;
   assert.deepEqual(
     { ...section.options, label: section.options.label() },
@@ -161,6 +164,115 @@ test('the section is registered in the browser where the settings route answers,
   assert.equal(client.render(icon.view, { size: 16 }).tag, 'IconShieldOutlineMedium');
   client.setLanguage('en');
   assert.equal(section.options.label(), 'Single Sign-On');
+});
+
+const bridge = '@dsh-awesome/dsh-web-bridge';
+
+async function bridgePage(manager, { desktop = true, status = 404, lang, after } = {}) {
+  const { fetch, requests } = api({ status, body: {} }, after);
+  const client = await load({ fetch, desktop, lang, manager });
+  const tree = () => client.render(client.registered[0].view);
+  tree();
+  await flush();
+  tree();
+  await flush();
+  return { tree, requests };
+}
+
+test('only an explicit click installs and enables Web Bridge, and an applied install opens settings', async () => {
+  const calls = [];
+  let finish;
+  const { tree, requests } = await bridgePage(
+    {
+      listBundles: async (...args) => {
+        assert.equal(args.length, 1);
+        calls.push([...args[0].names]);
+        return { ok: true, value: [] };
+      },
+      installBundle: (...args) => {
+        calls.push([args[0], { ...args[1] }, ...args.slice(2)]);
+        return new Promise((resolve) => (finish = resolve));
+      },
+    },
+    { after: { body: { config, canDisableToken: false } } },
+  );
+  assert.deepEqual(calls, [[bridge]]);
+  const install = button(tree(), '安装');
+  assert.equal(install.props['aria-label'], '安装网页桥接');
+  assert.equal(install.props.variant, 'outline');
+  install.props.onClick();
+  install.props.onClick();
+  assert.equal(button(tree(), '正在安装…').props.disabled, true);
+  assert.deepEqual(calls, [[bridge], [bridge, { enabled: true }]]);
+  finish({ ok: true, value: { application: 'applied' } });
+  await flush();
+  assert.match(text(tree()), /身份服务/);
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every((request) => request.method === 'GET' && request.headers['X-DSH-SSO-Login'] === '1'));
+});
+
+test('a disabled bridge is enabled without reinstalling and a pending restart is explained', async () => {
+  const calls = [];
+  const { tree } = await bridgePage(
+    {
+      listBundles: async () => ({ ok: true, value: [{ name: bridge, installed: true, enabled: false }] }),
+      setBundleEnabled: async (...args) => {
+        calls.push(args);
+        return { ok: true, value: { application: 'restart-required' } };
+      },
+    },
+    { lang: 'en' },
+  );
+  button(tree(), 'Enable').props.onClick();
+  await flush();
+  assert.deepEqual(calls, [[bridge, true]]);
+  assert.match(text(tree()), /Restart DSH/);
+  assert.equal(all(tree(), (node) => node.tag === 'Button').length, 0);
+});
+
+test('the desktop never offers to reinstall an enabled bridge or one it cannot inspect', async () => {
+  for (const [result, hint] of [
+    [{ ok: true, value: [{ name: bridge, installed: true, enabled: true }] }, /重启 DSH/],
+    [{ ok: false }, /无法确认/],
+    [{ ok: true, value: [{ name: bridge, installed: true, error: {} }] }, /无法确认/],
+  ]) {
+    const { tree } = await bridgePage({ listBundles: async () => result });
+    assert.match(text(tree()), hint);
+    assert.equal(button(tree(), '安装'), undefined);
+  }
+});
+
+test('a failed install can be rechecked without displaying host diagnostics', async () => {
+  const { tree } = await bridgePage(
+    {
+      listBundles: async () => ({ ok: true, value: [] }),
+      installBundle: async () => ({ ok: true, value: { application: 'failed', error: { message: 'sensitive' } } }),
+    },
+    { after: { body: { config, canDisableToken: false } } },
+  );
+  button(tree(), '安装').props.onClick();
+  await flush();
+  assert.match(text(tree()), /未能启用/);
+  assert.doesNotMatch(text(tree()), /sensitive/);
+  button(tree(), '重新加载').props.onClick();
+  await flush();
+  assert.match(text(tree()), /身份服务/);
+});
+
+test('a browser 404, access denial or server failure never offers a desktop install', async () => {
+  let reads = 0;
+  const manager = {
+    listBundles: async () => {
+      reads++;
+      return { ok: true, value: [] };
+    },
+  };
+  for (const options of [{ desktop: false }, { status: 403 }, { status: 500 }]) {
+    const { tree } = await bridgePage(manager, options);
+    assert.doesNotMatch(text(tree()), /网页桥接/);
+    assert.match(text(tree()), /无法连接|无权修改/);
+  }
+  assert.equal(reads, 0);
 });
 
 test('settings load relative to the document and a switch saves the shown values with an empty secret', async () => {
@@ -324,7 +436,7 @@ test('the desktop shows its public address, saves a new one for the next start a
     { status: 400, body: { error: 'address' } },
     { body: { ...desktop, address: { ...address, saved: 'https://dsh.example.org/' } } },
   );
-  const client = await load({ fetch });
+  const client = await load({ fetch, desktop: true });
   const view = client.registered[0].view;
   client.render(view);
   await flush();
@@ -378,4 +490,31 @@ test('while single sign-on is on, the disabled Edit of the public address says w
     assert.equal(edit.props['aria-description'], enabled ? '停用单点登录后才能修改' : undefined);
     assert.equal(all(tree, (node) => node.tag === 'p' && text(node) === '停用单点登录后才能修改').length, 0);
   }
+});
+
+test('tool review shows the server command, approves its id once and never sends secrets on cancellation', async () => {
+  const review = {
+    id: 'approval',
+    revision: 'r3',
+    command: { action: 'configure', issuer: config.issuer, clientId: config.clientId },
+    needsSecret: true,
+  };
+  const { requests, fetch } = api({ body: review }, { body: { ok: true } });
+  const client = await load({ fetch });
+  const row = client.registered.find(({ options }) => options.key === 'sso_login').view;
+  const render = () => client.render(row, { phase: 'start', callId: 'call:1' });
+  button(render(), '查看单点登录请求').props.onClick();
+  await flush();
+  assert.equal(requests[0].url, baseURI + 'api/dsh-sso-login/review?callId=call%3A1');
+  assert.equal(requests[0].headers['X-DSH-SSO-Login'], '1');
+  const tree = render();
+  assert.ok(text(tree).includes(config.issuer));
+  const field = all(tree, (n) => n.tag === 'Input')[0];
+  assert.equal(field.props.type, 'password');
+  field.props.onChange({ target: { value: 'never-send' } });
+  const modal = all(render(), (n) => n.tag === 'Modal')[0];
+  button(modal.footer, '取消').props.onClick();
+  await flush();
+  assert.deepEqual(requests[1].body, { id: 'approval', revision: 'r3', accept: false });
+  assert.equal(all(render(), (n) => n.tag === 'Modal').length, 0);
 });

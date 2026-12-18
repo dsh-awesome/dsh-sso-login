@@ -20,14 +20,40 @@ const zh = {
     edit: '编辑',
   },
 
+  review: {
+    open: '查看单点登录请求',
+    confirm: '确认',
+    status: '允许助手在这段对话中查看单点登录配置？',
+    list: '允许助手在这段对话中查看管理员和所有授权邮箱？',
+    add: (email: string) => `允许 ${email} 登录并访问 DSH 的所有工作区？`,
+    enable: '启用单点登录',
+    disable: '停用单点登录',
+    reset: '恢复网页桥接地址',
+    secret: '密钥只会提交给 DSH，不会出现在对话里。',
+  },
+
   adminOnly: '仅管理员可修改单点登录设置',
+
+  bridge: {
+    title: '须配合网页桥接一起使用',
+    missing: '安装后即可配置单点登录',
+    disabled: '网页桥接已停用，启用后即可配置单点登录',
+    install: '安装',
+    installTitle: '安装网页桥接',
+    installing: '正在安装…',
+    enable: '启用',
+    enableTitle: '启用网页桥接',
+    enabling: '正在启用…',
+    restart: '请重启 DSH 后再配置单点登录',
+    unavailable: '无法确认网页桥接状态，请在插件页检查后重新加载',
+    failed: '未能启用网页桥接，请在插件页检查安装结果后重新加载',
+  },
 
   address: {
     title: '公开地址',
     url: '地址',
     editTitle: '设置公开地址',
-    description:
-      '通过 HTTPS 反向代理访问 DSH 时，填写在浏览器中打开的地址。留空则使用网页桥接的地址。修改后需要重启 DSH。',
+    description: '使用 HTTPS 反向代理时，填写浏览器访问 DSH 的地址，留空则沿用网页桥接地址，重启 DSH 后生效。',
     local: '正在使用网页桥接的地址，单点登录需要 HTTPS 公开地址',
     restart: '重启 DSH 后生效',
     locked: '停用单点登录后才能修改',
@@ -102,7 +128,34 @@ const en: typeof zh = {
     edit: 'Edit',
   },
 
+  review: {
+    open: 'Review SSO request',
+    confirm: 'Confirm',
+    status: 'Share the single sign-on configuration with the assistant in this chat?',
+    list: 'Share the administrator and all authorized email addresses in this chat?',
+    add: (email: string) => `Allow ${email} to sign in and access all DSH workspaces?`,
+    enable: 'Enable single sign-on',
+    disable: 'Disable single sign-on',
+    reset: 'Restore the Web Bridge address',
+    secret: 'The secret goes directly to DSH and stays out of this chat.',
+  },
+
   adminOnly: 'Only administrators can change single sign-on settings.',
+
+  bridge: {
+    title: 'Web Bridge is required',
+    missing: 'Install Web Bridge to set up single sign-on.',
+    disabled: 'Web Bridge is off. Enable it to configure single sign-on.',
+    install: 'Install',
+    installTitle: 'Install Web Bridge',
+    installing: 'Installing…',
+    enable: 'Enable',
+    enableTitle: 'Enable Web Bridge',
+    enabling: 'Enabling…',
+    restart: 'Restart DSH to configure single sign-on.',
+    unavailable: 'Could not check Web Bridge. Check the Plugins page and reload.',
+    failed: 'Could not activate Web Bridge. Check the installation on the Plugins page and reload.',
+  },
 
   address: {
     title: 'Public address',

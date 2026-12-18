@@ -6,35 +6,44 @@ import { emailLimit, type LoginConfig } from '../shared';
 
 export type Settings = Omit<LoginConfig, 'emails'> & { secret: string; emails: Set<string> };
 
-function isHttpsUrl(value: unknown): value is string {
+export function isHttpsUrl(value: unknown): value is string {
   if (typeof value !== 'string' || !URL.canParse(value)) return false;
   const url = new URL(value);
   return url.protocol === 'https:' && !url.username && !url.password && !/[?#\\\s]/.test(value);
 }
 
+export function isClientId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9._:@/+~-]{1,512}$/.test(value);
+}
+
+export function email(value: unknown) {
+  if (typeof value !== 'string') return;
+  const address = value.toLowerCase();
+  const [local, domain, extra] = address.split('@');
+  if (
+    extra !== undefined ||
+    !/^[a-z0-9_+.-]{1,64}$/.test(local) ||
+    local.startsWith('.') ||
+    local.endsWith('.') ||
+    local.includes('..') ||
+    !domain?.includes('.') ||
+    domain.length > 253 ||
+    domain.split('.').some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+  )
+    return;
+  return address;
+}
+
 function allowedEmails(list: unknown) {
-  if (!Array.isArray(list) || list.some((email) => typeof email !== 'string')) {
-    throw new Error('dsh-sso-login: emails must be a list of addresses');
+  if (!Array.isArray(list)) throw new Error('dsh-sso-login: emails must be a list of addresses');
+  const addresses = new Set<string>();
+  for (const value of list) {
+    const address = email(value);
+    if (!address) throw new Error('dsh-sso-login: invalid address in emails');
+    addresses.add(address);
   }
-  const addresses = new Set(list.map((email: string) => email.toLowerCase()));
-  if (addresses.size < 1 || addresses.size > emailLimit) {
+  if (!addresses.size || addresses.size > emailLimit)
     throw new Error('dsh-sso-login: expected 1 to ' + emailLimit + ' emails');
-  }
-  for (const email of addresses) {
-    const [local, domain, extra] = email.split('@');
-    if (
-      extra !== undefined ||
-      !/^[a-z0-9_+.-]{1,64}$/.test(local) ||
-      local.startsWith('.') ||
-      local.endsWith('.') ||
-      local.includes('..') ||
-      !domain?.includes('.') ||
-      domain.length > 253 ||
-      domain.split('.').some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
-    ) {
-      throw new Error('dsh-sso-login: invalid address in emails');
-    }
-  }
   return addresses;
 }
 
@@ -47,8 +56,7 @@ export function validate(
     throw new Error('dsh-sso-login: at least one login method is required');
   if (enabled && !https) throw new Error('dsh-sso-login: SSO requires an HTTPS public address');
   if (!isHttpsUrl(issuer)) throw new Error('dsh-sso-login: invalid HTTPS issuer');
-  if (typeof clientId !== 'string' || !/^[a-zA-Z0-9._:@/+~-]{1,512}$/.test(clientId))
-    throw new Error('dsh-sso-login: invalid clientId');
+  if (!isClientId(clientId)) throw new Error('dsh-sso-login: invalid clientId');
   if (typeof secret !== 'string' || !secret.trim() || secret.length > 8192 || /[\r\n\x00]/.test(secret))
     throw new Error('dsh-sso-login: invalid secret');
   const addresses = allowedEmails(emails);

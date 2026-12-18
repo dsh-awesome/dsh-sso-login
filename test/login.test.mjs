@@ -35,6 +35,7 @@ async function fakeHost(t, { idp: fetch = idp, settings: initial = {}, profile =
   let dispose;
   let pending;
   const ctx = {
+    tools: { register: (tool) => (hooks.tool = tool) },
     logger: { warn: (message) => warnings.push(message) },
     profileContext: { name: profile, dir },
     webServer: { host: '127.0.0.1', port: 3080, protocol: 'http:' },
@@ -50,6 +51,7 @@ async function fakeHost(t, { idp: fetch = idp, settings: initial = {}, profile =
       return async () => (entry.active = false);
     },
     inject(services, apply) {
+      if (services.includes('tools')) return apply({ ...ctx, effect: () => {} });
       injected.push(services);
       if (bridge || !services.includes('dshWebBridge')) pending = apply(ctx);
     },
@@ -730,4 +732,129 @@ test('without an HTTPS public URL settings can be saved but single sign-on stays
   assert.equal((await app.api(owner, setup, headers)).status, 200);
   // Without single sign-on, DSH shows its own sign-in page.
   assert.ok((await app.send('/', '', { 'sec-fetch-mode': 'navigate' })).passed);
+});
+
+function useLoginTool(app, cookie) {
+  const { hooks } = app;
+  const headers = {
+    cookie,
+    ...(app.ctx.profileContext.name === 'web'
+      ? { host, origin }
+      : { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080' }),
+    'content-type': 'application/json',
+    'x-dsh-sso-login': '1',
+  };
+  const path = '/api/dsh-sso-login/mcp';
+  const review = '/api/dsh-sso-login/review';
+  const mcp = (args, extra = {}) =>
+    hooks[path](
+      new Request(origin + path, {
+        method: 'POST',
+        headers: { ...headers, ...extra },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'sso_login', arguments: args },
+        }),
+      }),
+    );
+  const call = async (args) => {
+    const response = await mcp(args);
+    assert.equal(response.status, 200);
+    const result = (await response.json()).result;
+    assert.doesNotMatch(JSON.stringify(result), /sample-secret|__Host-|disableToken|access_token/);
+    return JSON.parse(result.content[0].text);
+  };
+  const approve = (id, body, extra = {}) =>
+    hooks[review](
+      new Request(origin + review + '?callId=' + id, {
+        method: body ? 'POST' : 'GET',
+        headers: { ...headers, ...extra },
+        body: body && JSON.stringify(body),
+      }),
+    );
+  return { mcp, call, approve };
+}
+
+test('SSO MCP only admits administrators, protects the administrator and revokes removed users', async (t) => {
+  const app = await running(t);
+  const admin = await app.login();
+  const other = await app.login('other');
+  const { mcp, call } = useLoginTool(app, admin);
+  for (const cookie of [other, '', 'native=token']) {
+    assert.equal((await useLoginTool(app, cookie).mcp({ action: 'list_users' })).status, 403);
+  }
+  assert.equal((await mcp({ action: 'status' }, { origin: 'https://untrusted.example' })).status, 403);
+  assert.equal((await mcp({ action: 'status' }, { 'x-dsh-sso-login': '' })).status, 403);
+  assert.equal((await call({ action: 'status' })).enabled, true);
+  assert.equal((await call({ action: 'remove_user', email: sample.admin })).error, 'adminLocked');
+  assert.equal((await call({ action: 'configure', enabled: false })).error, 'loginRequired');
+  assert.match((await call({ action: 'configure', issuer: 'https://another.example' })).error, /DSH Settings/);
+  assert.equal((await call({ action: 'configure', secret: 'sample-secret' })).error, 'invalid');
+  assert.equal((await call({ action: 'add_user', email: 'Guest@example.org' })).ok, true);
+  assert.ok((await call({ action: 'list_users' })).emails.includes('guest@example.org'));
+  assert.equal((await call({ action: 'add_user', email: 'guest@example.org' })).error, 'duplicate');
+  const peer = app.peer(other);
+  assert.equal((await call({ action: 'remove_user', email: sample.emails[1] })).ok, true);
+  assert.ok(peer.signal.aborted);
+  assert.ok(!app.peer(other));
+  assert.equal(JSON.parse(await readFile(join(app.dir, 'settings.json'), 'utf8')).disableToken, true);
+});
+
+test('SSO native tool waits for an authenticated review and accepts a secret only in the form', async (t) => {
+  const app = await running(t, { settings: false });
+  const { tool } = app.hooks;
+  assert.equal(tool.name, 'sso_login');
+  const args = { action: 'configure', issuer, clientId: sample.clientId, admin: sample.admin };
+  const exec = { callId: 'setup', signal: new AbortController().signal };
+  const result = tool.execute(args, exec);
+  const { approve, call } = useLoginTool(app, 'native=token');
+  assert.equal((await call({ action: 'status' })).configured, false);
+  assert.equal((await useLoginTool(app, '').approve('setup')).status, 403);
+  const { id, revision, command, needsSecret } = await (await approve('setup')).json();
+  assert.equal(needsSecret, true);
+  assert.deepEqual(command, args);
+  const confirmation = { id, revision, accept: true };
+  assert.equal((await approve('setup', confirmation)).status, 400);
+  assert.equal((await approve('setup', { ...confirmation, id: 'bogus' })).status, 409);
+  assert.equal((await approve('setup', { ...confirmation, secret: sample.secret })).status, 200);
+  assert.equal(JSON.parse(await result).ok, true);
+  assert.doesNotMatch(await result, /secret/i);
+  assert.equal((await approve('setup', confirmation)).status, 409);
+  assert.equal((await call({ action: 'configure', enabled: true })).ok, true);
+  assert.equal((await call({ action: 'status' })).enabled, true);
+});
+
+test('SSO reviews reject unprivileged accounts and stale requests, and cancellation leaves no pending change', async (t) => {
+  const app = await running(t);
+  const { tool } = app.hooks;
+  const { approve, call } = useLoginTool(app, await app.login());
+  const other = useLoginTool(app, await app.login('other'));
+  const controller = new AbortController();
+  const result = tool.execute(
+    { action: 'add_user', email: 'test@example.org' },
+    { callId: 'a', signal: controller.signal },
+  );
+  assert.equal((await other.approve('a')).status, 403);
+  const { id, revision } = await (await approve('a')).json();
+  const accept = { id, revision, accept: true };
+  assert.equal((await other.approve('a', accept)).status, 403);
+  assert.equal((await approve('a', accept, { origin: 'https://evil.example' })).status, 403);
+  await call({ action: 'add_user', email: 'next@example.org' });
+  assert.equal((await approve('a', accept)).status, 409);
+  controller.abort();
+  assert.equal(JSON.parse(await result).error, 'cancelled');
+  assert.equal((await approve('a')).status, 409);
+  assert.ok(!(await call({ action: 'list_users' })).emails.includes('test@example.org'));
+});
+
+test('desktop address changes require a restart and the bridge', async (t) => {
+  const app = await running(t, { profile: 'desktop', settings: false });
+  const { call } = useLoginTool(app, 'native=token');
+  assert.equal((await call({ action: 'set_address', address: 'https://x.test/?token=test' })).error, 'invalid');
+  assert.equal((await call({ action: 'set_address', address: origin })).restartRequired, true);
+  assert.equal((await call({ action: 'status' })).address.saved, origin + '/');
+  const standalone = await running(t, { profile: 'desktop', bridge: false, settings: false });
+  assert.equal(standalone.hooks.tool, undefined);
 });

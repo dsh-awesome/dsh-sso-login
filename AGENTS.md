@@ -7,7 +7,7 @@
 通过 OpenID Connect 在浏览器中登录 DSH，按邮箱管理访问权限。用于 DSH Web，以及装有网页桥接的桌面端。这是安全相关的插件，下面的约束优先于便利。
 
 - **包名**：`@dsh-awesome/dsh-sso-login`。
-- **slot 与宿主钩子**：`settings.section` 与 `settings.section.icon`（“设置 → 单点登录”，`order` 为 25，占用 Web profile 下被停用的远程连接分区的位置）。只在浏览器中注册，注册前不带 `X-DSH-SSO-Login` 头 `GET` 设置路由，返回 404（插件没有运行）时不注册；宿主对 `HEAD` 一律返回 404，不能用来探测。服务端钩子为 `webserver/request`（`prepend`）、`webserver/upgrade`，Web profile 下还有 `webserver/entry-url`。
+- **slot 与宿主钩子**：`settings.section` 与 `settings.section.icon`（“设置 → 单点登录”）在浏览器和桌面端都注册。浏览器的 `order` 为 25，桌面端为 27，排在网页桥接之后。仅当桌面端读取设置返回 404 时，通过 `remote.pluginManager` 检查网页桥接。用户点击后才安装或启用。服务端钩子为 `webserver/request`（`prepend`）、`webserver/upgrade`，Web profile 下还有 `webserver/entry-url`。
 - **路由**：`/api/dsh-sso-login/settings`，桌面端另有只接受 `POST` 的 `/api/dsh-sso-login/address`。修改必须带 `X-DSH-SSO-Login: 1`，且请求者是令牌用户或管理员。
 - **登录路径是对外约定**：`/oauth2/start`、`/oauth2/callback`、`/oauth2/sign_out` 已登记在用户的身份服务中，不能改名。
 - **宿主配置补丁**：`cordis.patch.yml` 向 `authentication-token` 注入 `dshSsoToken`；向 `connection` 注入 `dshSsoAddress`，把桌面端公开地址的主机加进 `trustedHosts`（服务缺失时按空列表处理，宿主的设置页会在 profile 覆盖注入列表后重新求值这一层）；在 Web profile 下停用 `remote-connection`。因为 `connection` 等待 `dshSsoAddress`，插件顶层只注入 `profileContext` 和 `webStartup`，提供服务后再用 `ctx.inject` 等 `webServer` 和 `connection`。插件启动失败会撤下它提供的服务，DSH 随之拒绝启动：Web profile 在等待连接前校验 `settings.json`，让原因出现在启动输出里；桌面端在可能出错的步骤之前提供服务，`address.json` 读不了时当作没有保存。profile 补丁覆盖 `connection` 时不能写 `inject`（写法见 README“在桌面端使用”）：DSH 会跳过不兼容的插件和它的补丁，profile 补丁却总会生效，写进 `dshSsoAddress` 会让插件没加载时 DSH 无法启动。`examples/sso-only.patch.yml` 是给用户的可选防护补丁，与 README 保持一致。改动补丁要说明对未加载插件时的影响。

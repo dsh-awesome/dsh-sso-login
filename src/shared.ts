@@ -39,3 +39,17 @@ export type SaveError =
   | 'https'
   | 'address'
   | 'addressLocked';
+
+export const reviewPath = '/api/dsh-sso-login/review';
+export type LoginAction =
+  | { action: 'status' | 'list_users' }
+  | { action: 'add_user' | 'remove_user'; email: string }
+  | { action: 'set_address'; address: string }
+  | { action: 'configure'; issuer?: string; clientId?: string; admin?: string; enabled?: boolean };
+
+export interface Review {
+  command: LoginAction;
+  revision: string;
+  id: string;
+  needsSecret: boolean;
+}

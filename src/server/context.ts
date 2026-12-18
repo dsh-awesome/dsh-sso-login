@@ -8,7 +8,16 @@ export interface Peer {
   dispose(): Promise<void>;
 }
 
+export interface Execution {
+  callId: string;
+  signal: AbortSignal;
+}
+
 export interface Host {
+  inject(
+    services: string[],
+    register: (scope: { tools: { register(tool: object): void }; effect(effect: () => () => void): void }) => void,
+  ): void;
   logger: { warn(message: string): void };
   profileContext: { name: string; dir: string };
   webStartup: { publicUrl?: string; trustedHosts: string[] };

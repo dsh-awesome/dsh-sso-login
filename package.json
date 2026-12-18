@@ -1,6 +1,6 @@
 {
   "name": "@dsh-awesome/dsh-sso-login",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "icon": "./icon.png",
   "description": "Sign in to DSH in the browser with OpenID Connect and manage access by email.",
   "private": true,
@@ -39,8 +39,10 @@
     "client": {
       "platform": "web",
       "inject": [
+        "@deepseek-ai/dsh-api-remotes",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-settings-general",
+        "@deepseek-ai/dsh-client-ui-tool",
         "@deepseek-ai/dsh-client-ui-primitives"
       ]
     }
