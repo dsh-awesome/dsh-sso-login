@@ -1,6 +1,6 @@
 {
   "name": "@dsh-awesome/dsh-sso-login",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "icon": "./icon.png",
   "description": "Sign in to DSH in the browser with OpenID Connect and manage access by email.",
   "private": true,
@@ -29,7 +29,7 @@
     "prepack": "npm run build"
   },
   "engines": {
-    "dsh": "0.3.0-rc.2 || 0.3.0-rc.3"
+    "dsh": "0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4"
   },
   "dsh": {
     "bundle": {

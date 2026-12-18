@@ -10,7 +10,7 @@
 dsh plugin --profile web add @dsh-awesome/dsh-sso-login
 ```
 
-支持 DSH 0.3.0-rc.2 和 0.3.0-rc.3。建议使用专用的非 root 账号运行 DSH，所有获准登录的用户都能以该账号的权限操作文件和执行命令。
+支持 DSH 0.3.0-rc.2、0.3.0-rc.3 和 0.3.0-rc.4。建议使用专用的非 root 账号运行 DSH，所有获准登录的用户都能以该账号的权限操作文件和执行命令。
 
 单点登录需要 HTTPS。HTTP 仅允许监听 `127.0.0.1` 或 `::1`，由反向代理提供 HTTPS。也可以用 `--tls-cert` 和 `--tls-key` 直接启用。
 
@@ -52,6 +52,16 @@ dsh.example.org {
 4. 按“使用”一节的步骤配置身份服务并开启单点登录。
 
 开启单点登录期间不能修改公开地址。清空公开地址后使用网页桥接的地址，单点登录不可用。
+
+如需在 profile 的 `cordis.patch.yml` 中给 `connection` 添加其他域名，只写 `config`，不写 `inject`，并用 `?.` 读取插件提供的地址：
+
+```yaml
+- id: connection
+  config:
+    trustedHosts: !!js "['other.example.org', ...ctx.webStartup.trustedHosts, ...(ctx.dshSsoAddress?.trustedHosts ?? [])]"
+```
+
+`inject` 由插件自己的补丁维护。在 profile 中写上 `dshSsoAddress` 后，插件没有加载时（例如升级 DSH 后插件还不支持新版本）DSH 将无法启动。
 
 ## 恢复访问与卸载
 
