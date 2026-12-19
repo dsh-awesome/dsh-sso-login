@@ -2,7 +2,7 @@ import * as React from 'react';
 import { IconShieldOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client';
 
 import { name } from '../shared';
-import type { ClientContext } from './context';
+import { cordisRoot, type ClientContext } from './context';
 import { bindLocale, localized, text } from './locale';
 import { ToolReview } from './components/ToolReview';
 import { Settings } from './pages/Settings';
@@ -14,9 +14,10 @@ export const inject = ['slots', 'locale', ...(desktop ? ['remote', 'remote.plugi
 
 export function apply(ctx: ClientContext) {
   bindLocale(ctx.locale);
+  // DSH links module-owned sections from Components. Register at the root, but let this plugin dispose the section.
   ctx.slots.inject('settings.section', () =>
-    ctx.slots.register(
-      { name: 'settings.section', id: name, order, label: () => text.title },
+    ctx[cordisRoot].slots.register(
+      { name: 'settings.section', id: name, registrant: name, order, label: () => text.title },
       localized(() => <Settings manager={desktop ? ctx.remote.pluginManager : undefined} />),
     ),
   );

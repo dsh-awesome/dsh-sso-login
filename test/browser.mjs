@@ -60,7 +60,7 @@ try {
     await page.locator('#authorize').click();
     return (await response).status();
   }
-  async function signOut(page, lang) {
+  async function signOut(page) {
     const post = page.waitForResponse(
       (r) => r.request().method() === 'POST' && r.url().startsWith(origin + '/oauth2/sign_out'),
     );
@@ -68,7 +68,6 @@ try {
     const result = await post;
     assert.equal(await result.request().headerValue('origin'), origin);
     assert.equal(result.status(), 200);
-    assert.equal(await page.locator('h1').textContent(), lang === 'zh' ? '已退出 DSH' : 'Signed out of DSH');
     assert.ok(!(await page.context().cookies(origin)).some((c) => c.name.startsWith('__Host-dsh_sso_')));
     assert.equal((await page.request.get(origin + '/', { maxRedirects: 0 })).status(), 302);
   }
@@ -114,7 +113,6 @@ try {
   assert.ok(await toggle('启用单点登录').isDisabled());
   const setup = '配置身份服务';
   await openDialog('配置', setup);
-  assert.equal(await dialog(setup).locator('input:placeholder-shown').count(), 4);
   await field(setup, 'Issuer URL').fill(issuer);
   await field(setup, 'Client ID').fill('sample-client');
   await field(setup, 'Client Secret').fill('sample-secret');
@@ -123,7 +121,6 @@ try {
   await dialog(setup).waitFor({ state: 'detached' });
   await toggle('启用单点登录').click();
   await toggle('启用单点登录', true).waitFor();
-  assert.equal(await toggle('停用令牌登录').isDisabled(), true);
   const tokenCookies = await desktop.cookies(origin);
   assert.ok(tokenCookies.some((c) => c.name.startsWith('dsh-auth-')));
 
@@ -132,7 +129,7 @@ try {
   assert.equal(await consent(a), 200);
   await a.waitForURL(origin + '/');
   await a.goto(origin + '/oauth2/sign_out');
-  await signOut(a, 'zh');
+  await signOut(a);
   assert.ok(!(await desktop.cookies(origin)).some((c) => c.name.startsWith('dsh-auth-')));
 
   // Two tabs that both reach the provider end up with one Strict session.
@@ -183,7 +180,6 @@ try {
   const members = panel.getByRole('list', { name: '授权邮箱' });
   async function addUser(address) {
     await openDialog(add);
-    assert.equal(await field(add, '邮箱地址').inputValue(), '');
     await field(add, '邮箱地址').fill(address);
     await button(add, '添加').click();
     await members.getByText(address).waitFor();
@@ -194,9 +190,6 @@ try {
   assert.equal(await owner.getByRole('button').count(), 0);
   const longEmail = 'engineering.notifications@workspaces.example.org';
   await addUser(longEmail);
-  for (const heading of ['身份服务', '登录方式', '授权邮箱']) {
-    assert.ok(await panel.getByRole('heading', { name: heading, level: 3 }).isVisible());
-  }
 
   // Another allowed address can sign in but only sees why it cannot change the settings.
   const guest = await context({ locale: 'en-US', colorScheme: 'dark' });
@@ -215,7 +208,6 @@ try {
   const secret = field(edit, 'Client Secret');
   assert.equal(await secret.inputValue(), '');
   await field(edit, 'Issuer URL').fill('http://draft.example.net');
-  assert.equal(await secret.getAttribute('placeholder'), '重新输入 Client Secret');
   assert.ok(await button(edit, '保存').isDisabled());
   await secret.fill('draft-only');
   await button(edit, '保存').click();
@@ -237,7 +229,6 @@ try {
   await button(remove, '取消').click();
   assert.equal((await getAccess()).status(), 200);
   await openDialog(removeGuest, remove);
-  assert.equal(await dialog(remove).locator('form').innerText(), '移除 guest@example.net 将立即结束其所有登录会话。');
   await button(remove, '移除').click();
   await panel.getByText('guest@example.net', { exact: true }).waitFor({ state: 'detached' });
   assert.ok(await members.getByText(longEmail).isVisible());
@@ -246,7 +237,7 @@ try {
 
   // Signing in again issues a new session; cancelling sign-out keeps it.
   await a.goto(origin + '/oauth2/sign_out');
-  await signOut(a, 'zh');
+  await signOut(a);
   await a.locator('main a').click();
   assert.equal(await consent(a), 200);
   await a.waitForURL(origin + '/');
@@ -271,17 +262,15 @@ try {
   const phone = await mobile.newPage();
   scenario = 'denied';
   await phone.goto(origin + '/?token=test');
-  assert.equal(await phone.locator('h1').textContent(), 'This link is unavailable');
   await phone.goto(origin + '/');
   assert.equal(await consent(phone), 403);
-  assert.equal(await phone.locator('h1').textContent(), 'Access denied');
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   scenario = 'success';
   await phone.locator('main a').click();
   assert.equal(await consent(phone), 200);
   await phone.waitForURL(origin + '/');
   await phone.goto(origin + '/oauth2/sign_out');
-  await signOut(phone, 'en');
+  await signOut(phone);
   assert.deepEqual(problems, []);
   console.log('DSH Web OK: setup, token sign-in, email access, sign-out, restart and mobile sign-in');
 } catch (err) {

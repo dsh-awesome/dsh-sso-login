@@ -1,5 +1,7 @@
 import type { ComponentType } from 'react';
 
+export const cordisRoot = Symbol.for('cordis.root');
+
 type Result<T> = { ok: true; value: T } | { ok: false };
 type Change = { application: 'applied' | 'restart-required' | 'overridden' | 'failed' | 'cancelled' };
 interface Bundle {
@@ -22,15 +24,16 @@ export interface ToolCall {
 }
 
 export interface ClientContext {
+  readonly [cordisRoot]: Pick<ClientContext, 'slots'>;
   remote: { pluginManager: PluginManager };
   slots: {
-    inject(slot: string, register: () => unknown): void;
+    inject(slot: string, register: () => () => void): void;
     register<P>(
       options:
-        | { name: string; id: string; order: number; label?: () => string }
+        | { name: string; id: string; order: number; registrant?: string; label?: () => string }
         | { name: 'tool.call.toolview'; key: string },
       view: ComponentType<P>,
-    ): unknown;
+    ): () => void;
   };
   locale: {
     getSnapshot(): { active: string };
